@@ -1681,6 +1681,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
       `Qual é a melhor cidade por faturamento${periodo}?`,
       `Quais ${tipo.toLocaleLowerCase("pt-BR")} ou modelos foram mais vendidos${periodo}?`,
       `Qual família de produtos lidera${periodo}?`,
+      "Quais foram as últimas cargas da carreta CBHM?",
       "Quais vendedores mais contribuíram para o resultado?",
     ];
     if (abaAtiva === "metas") sugestoes.unshift("A meta do período foi atingida?");
