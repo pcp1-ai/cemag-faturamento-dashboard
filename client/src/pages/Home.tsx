@@ -84,6 +84,7 @@ const CEMAG_MUTED = "#64748B";
 
 const CAPITAIS_ESTADOS: Record<string, string> = { AC: "Rio Branco", AL: "Maceió", AP: "Macapá", AM: "Manaus", BA: "Salvador", CE: "Fortaleza", DF: "Brasília", ES: "Vitória", GO: "Goiânia", MA: "São Luís", MT: "Cuiabá", MS: "Campo Grande", MG: "Belo Horizonte", PA: "Belém", PB: "João Pessoa", PR: "Curitiba", PE: "Recife", PI: "Teresina", RJ: "Rio de Janeiro", RN: "Natal", RS: "Porto Alegre", RO: "Porto Velho", RR: "Boa Vista", SC: "Florianópolis", SP: "São Paulo", SE: "Aracaju", TO: "Palmas" };
 const REGIOES_BRASIL = ["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"];
+const MES_ATUAL_PADRAO = new Date().getMonth() + 1;
 
 const ROTULOS_METRICA_YOY: Record<MetricaComparativoAnual, string> = {
   faturamento: "Faturamento",
@@ -271,6 +272,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
     tiposVendaSelecionados: ["V ProdPrópria p Consumo"],
     familiasExcluidas: [],
     anos: [],
+    meses: [MES_ATUAL_PADRAO],
     regioes: [],
     ufs: [],
     cidades: [],
@@ -373,6 +375,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
         categorias: [],
         descricoes: [],
         gruposModelo: [],
+        meses: [],
         cores: [],
       };
     }
@@ -395,6 +398,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
       gruposModelo: setOf("grupo_modelo") as string[],
       tiposProduto: setOf("tipo_produto") as string[],
       cores: setOf("cor") as string[],
+      meses: Array.from(new Set(dados.map((d) => d.mes_num))).sort((a, b) => a - b),
     };
   }, [dados]);
 
@@ -429,6 +433,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
 
       // Multiselects
       if (filtros.anos.length > 0 && !filtros.anos.includes(d.ano)) return false;
+      if (filtros.meses.length > 0 && !filtros.meses.includes(d.mes_num)) return false;
       if (filtros.regioes.length > 0 && !filtros.regioes.includes(d.regiao)) return false;
       if (filtros.ufs.length > 0 && !filtros.ufs.includes(d.uf)) return false;
       if (filtros.cidades.length > 0 && !filtros.cidades.includes(d.cidade)) return false;
@@ -460,6 +465,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
       if (!filtros.considerarTodasFormas && (filtros.tiposVendaSelecionados.length === 0 || !filtros.tiposVendaSelecionados.includes(d.tipo_venda))) return false;
       if (filtros.familiasExcluidas.includes(d.familia)) return false;
       if (filtros.anos.length > 0 && !filtros.anos.includes(d.ano)) return false;
+      if (filtros.meses.length > 0 && !filtros.meses.includes(d.mes_num)) return false;
       if (filtros.regioes.length > 0 && !filtros.regioes.includes(d.regiao)) return false;
       if (filtros.ufs.length > 0 && !filtros.ufs.includes(d.uf)) return false;
       if (filtros.cidades.length > 0 && !filtros.cidades.includes(d.cidade)) return false;
@@ -582,6 +588,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
         considerarTodasFormas: false,
         tiposVendaSelecionados: ["V ProdPrópria p Consumo"],
         familiasExcluidas: [],
+        meses: [MES_ATUAL_PADRAO],
         anos: [],
         regioes: [],
         ufs: [],
@@ -1695,6 +1702,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
       ["Forma de venda", filtros.considerarTodasFormas ? ["Todas"] : filtros.tiposVendaSelecionados.length ? filtros.tiposVendaSelecionados : ["Nenhuma selecionada"]],
       ["Famílias excluídas", filtros.familiasExcluidas],
       ["Ano", filtros.anos.map(String)],
+      ["Mês", filtros.meses.map((mes) => MESES[mes] || String(mes))],
       ["Região", filtros.regioes],
       ["UF", filtros.ufs],
       ["Cidade", filtros.cidades],
