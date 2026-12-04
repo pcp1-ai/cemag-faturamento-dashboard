@@ -165,7 +165,10 @@ export default defineConfig({
   root: path.resolve(import.meta.dirname, "client"),
   publicDir: path.resolve(import.meta.dirname, "client", "public"),
   build: {
-    outDir: path.resolve(import.meta.dirname, "public"),
+    // A etapa de publicação envia dist/public para o storage estático.
+    // Manter o Vite no mesmo diretório evita um build aparentemente bem-sucedido
+    // seguido de falha no upload por dist/public vazio.
+    outDir: path.resolve(import.meta.dirname, "dist", "public"),
     emptyOutDir: true,
   },
   server: {
