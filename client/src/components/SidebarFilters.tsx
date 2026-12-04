@@ -8,6 +8,7 @@ export interface FiltrosState {
   tiposVendaSelecionados: string[];
   familiasExcluidas: string[];
   anos: number[];
+  meses: number[];
   regioes: string[];
   ufs: string[];
   cidades: string[];
@@ -43,6 +44,7 @@ interface SidebarFiltersProps {
     gruposModelo: string[];
     tiposProduto: string[];
     cores: string[];
+    meses: number[];
   };
   nomeArquivoBase: string;
   onUploadArquivo: (file: File) => void;
@@ -173,7 +175,7 @@ export const SidebarFilters: React.FC<SidebarFiltersProps> = ({
                   onChange={() => toggleArrayItem(key, op)}
                   className="rounded border-slate-700 text-orange-500 focus:ring-orange-500 bg-slate-800"
                 />
-                <span className="truncate">{String(op)}</span>
+                <span className="truncate">{key === "meses" ? (["", "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"][Number(op)] || String(op)) : String(op)}</span>
               </label>
             );
           })}
@@ -438,6 +440,7 @@ export const SidebarFilters: React.FC<SidebarFiltersProps> = ({
           {/* Filtros multidimensionais com multiselect */}
           <div className="space-y-4">
             {renderMultiSelect("Ano", "anos", opcoesFiltros.anos)}
+            {renderMultiSelect("Mês", "meses", opcoesFiltros.meses)}
             {renderMultiSelect("Região", "regioes", opcoesFiltros.regioes)}
             {renderMultiSelect("UF (Estado)", "ufs", opcoesFiltros.ufs)}
             {renderMultiSelect("Cidade", "cidades", opcoesFiltros.cidades)}
