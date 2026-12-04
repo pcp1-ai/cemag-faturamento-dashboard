@@ -41,6 +41,7 @@ import { MapBrasil } from "../components/MapBrasil";
 import { MapMunicipios } from "../components/MapMunicipios";
 import { AIChatBox, type Message } from "../components/AIChatBox";
 import { trpc } from "../lib/trpc";
+import { carregarBasePaginada } from "../lib/baseLoader";
 import { calcularMetricaComparativo, calcularVariacaoComparativo, gerarComparativoAnual, MetricaComparativoAnual } from "../lib/comparativoAnual";
 import {
   Menu,
@@ -296,14 +297,18 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
         setLoading(true);
         const baseCompartilhada = await trpcUtils.cemag.sharedBase.fetch();
         if (baseCompartilhada?.rowCount) {
-          const rows: any[] = [];
-          const tamanhoLote = 1000;
-          for (let offset = 0; offset < baseCompartilhada.rowCount; offset += tamanhoLote) {
-            const lote = await trpcUtils.cemag.sharedBaseRows.fetch({ version: baseCompartilhada.version, offset, limit: tamanhoLote });
-            rows.push(...lote.map((item) => JSON.parse(item.payload)));
-          }
+          setMensagemUpload({ tipo: "aviso", texto: `Carregando base central: 0 de ${baseCompartilhada.rowCount.toLocaleString("pt-BR")} registros...` });
+          const linhas = await carregarBasePaginada(
+            baseCompartilhada.rowCount,
+            (offset, limit) => trpcUtils.cemag.sharedBaseRows.fetch({ version: baseCompartilhada.version, offset, limit }),
+            {
+              onProgress: (carregadas, total) => setMensagemUpload({ tipo: "aviso", texto: `Carregando base central: ${carregadas.toLocaleString("pt-BR")} de ${total.toLocaleString("pt-BR")} registros...` }),
+            },
+          );
+          const rows = linhas.map((item) => JSON.parse(item.payload));
           setBaseOriginal(rows);
           setNomeArquivoBase(baseCompartilhada.fileName);
+          setMensagemUpload({ tipo: "sucesso", texto: `Base central carregada: ${rows.length.toLocaleString("pt-BR")} registros.` });
           return;
         }
         const resp = await fetch("/data/tabelaFaturamento.csv");
@@ -315,7 +320,8 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
           setNomeArquivoBase("tabelaFaturamento.csv");
         } else throw new Error("Arquivo vazio");
       } catch (err: any) {
-        setErroCarregamento(err.message || "Erro ao carregar dados iniciais.");
+        setErroCarregamento(err.message || "Erro ao carregar a base central. Atualize a página e tente novamente.");
+        setMensagemUpload({ tipo: "erro", texto: "Não foi possível carregar a base central. O painel não usará silenciosamente o arquivo antigo." });
       } finally {
         setLoading(false);
       }
