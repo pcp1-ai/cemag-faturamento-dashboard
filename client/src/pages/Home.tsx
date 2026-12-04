@@ -89,6 +89,15 @@ const encontrarFormaVendaPadrao = (formas: string[]) => formas.find((forma) => {
   return chave.includes("PRODPR") && chave.includes("CONSUMO");
 });
 
+const obterPeriodoMesAtual = () => {
+  const hoje = new Date();
+  const formatarData = (data: Date) => `${data.getFullYear()}-${String(data.getMonth() + 1).padStart(2, "0")}-${String(data.getDate()).padStart(2, "0")}`;
+  return {
+    dataInicio: formatarData(new Date(hoje.getFullYear(), hoje.getMonth(), 1)),
+    dataFim: formatarData(hoje),
+  };
+};
+
 const CAPITAIS_ESTADOS: Record<string, string> = { AC: "Rio Branco", AL: "Maceió", AP: "Macapá", AM: "Manaus", BA: "Salvador", CE: "Fortaleza", DF: "Brasília", ES: "Vitória", GO: "Goiânia", MA: "São Luís", MT: "Cuiabá", MS: "Campo Grande", MG: "Belo Horizonte", PA: "Belém", PB: "João Pessoa", PR: "Curitiba", PE: "Recife", PI: "Teresina", RJ: "Rio de Janeiro", RN: "Natal", RS: "Porto Alegre", RO: "Porto Velho", RR: "Boa Vista", SC: "Florianópolis", SP: "São Paulo", SE: "Aracaju", TO: "Palmas" };
 const REGIOES_BRASIL = ["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"];
 const UFS_POR_REGIAO: Record<string, string[]> = {
@@ -278,8 +287,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
 
   // Filtros Globais
   const [filtros, setFiltros] = useState<FiltrosState>({
-    dataInicio: "2022-01-01",
-    dataFim: "",
+    ...obterPeriodoMesAtual(),
     considerarTodasFormas: false,
     tiposVendaSelecionados: ["V ProdPrópria p Consumo"],
     familiasExcluidas: [],
@@ -399,13 +407,11 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
   // Inicializar datas de período quando a base for carregada
   useEffect(() => {
     if (meta?.data_min && meta?.data_max && !filtros.dataFim) {
-      const minBase = meta.data_min.toISOString().slice(0, 10);
-      const maxStr = meta.data_max.toISOString().slice(0, 10);
-      const inicioPadrao = minBase > "2022-01-01" ? minBase : "2022-01-01";
+      const periodoAtual = obterPeriodoMesAtual();
       setFiltros((prev) => ({
         ...prev,
-        dataInicio: prev.dataInicio || inicioPadrao,
-        dataFim: maxStr,
+        dataInicio: periodoAtual.dataInicio,
+        dataFim: periodoAtual.dataFim,
       }));
     }
   }, [meta, filtros.dataFim]);
@@ -577,11 +583,10 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
 
   const handleResetFiltros = () => {
     if (meta?.data_min && meta?.data_max) {
-      const minBase = meta.data_min.toISOString().slice(0, 10);
+      const periodoAtual = obterPeriodoMesAtual();
       const formaPadrao = encontrarFormaVendaPadrao(opcoesFiltros.tiposVenda);
       setFiltros({
-        dataInicio: minBase > "2022-01-01" ? minBase : "2022-01-01",
-        dataFim: meta.data_max.toISOString().slice(0, 10),
+        ...periodoAtual,
         considerarTodasFormas: !formaPadrao,
         tiposVendaSelecionados: formaPadrao ? [formaPadrao] : [],
         familiasExcluidas: [],
