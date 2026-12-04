@@ -23,6 +23,7 @@ type SheetSnapshot = {
 
 let snapshotCache: SheetSnapshot | null = null;
 let snapshotRequest: Promise<SheetSnapshot> | null = null;
+let snapshotRefreshRequest: Promise<SheetSnapshot> | null = null;
 let accessTokenCache: { token: string; expiresAt: number } | null = null;
 
 function requiredEnv(name: string): string {
@@ -107,6 +108,32 @@ async function getSnapshot(): Promise<SheetSnapshot> {
   return snapshotRequest;
 }
 
+async function refreshSnapshot(): Promise<SheetSnapshot> {
+  if (!snapshotRefreshRequest) {
+    snapshotRefreshRequest = readSheetSnapshot().then((snapshot) => {
+      if (!snapshotCache || Date.parse(snapshot.updatedAt) >= Date.parse(snapshotCache.updatedAt)) {
+        snapshotCache = snapshot;
+      }
+      return snapshot;
+    }).finally(() => { snapshotRefreshRequest = null; });
+  }
+  return snapshotRefreshRequest;
+}
+
+async function getSnapshotForVersion(version: string): Promise<SheetSnapshot> {
+  const cached = await getSnapshot();
+  if (cached.version === version) return cached;
+
+  // Vercel may route metadata and paginated row requests to different
+  // instances, each with its own in-memory cache. Refresh once on mismatch
+  // before declaring the requested version unavailable.
+  const refreshed = await refreshSnapshot();
+  if (refreshed.version !== version) {
+    throw new Error("A planilha foi atualizada. Recarregue o painel para continuar.");
+  }
+  return refreshed;
+}
+
 export async function getGoogleSheetBase() {
   const { version, fileName, rowCount, updatedAt } = await getSnapshot();
   return { version, fileName, rowCount, updatedAt };
@@ -119,7 +146,6 @@ export async function getGoogleSheetRows(version?: string): Promise<Record<strin
 }
 
 export async function getGoogleSheetPage(version: string, offset: number, limit: number) {
-  const snapshot = await getSnapshot();
-  if (snapshot.version !== version) throw new Error("A planilha foi atualizada. Recarregue o painel para continuar.");
+  const snapshot = await getSnapshotForVersion(version);
   return snapshot.rows.slice(offset, offset + limit).map((row, index) => ({ rowNumber: offset + index + 1, payload: JSON.stringify(row) }));
 }
