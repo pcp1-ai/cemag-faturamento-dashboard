@@ -339,7 +339,9 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
       if (verificacaoEmAndamento || document.visibilityState !== "visible") return;
       verificacaoEmAndamento = true;
       try {
-        const base = await trpcUtils.cemag.sharedBase.fetch();
+        // This check must reach the server; the global query staleTime can be
+        // longer than an interval when a browser throttles background timers.
+        const base = await trpcUtils.cemag.sharedBase.fetch(undefined, { staleTime: 0 });
         setBaseVerificadaEm(new Date().toISOString());
         if (!base?.version || base.version === baseVersion) return;
         if (!base.rowCount) throw new Error("A nova versão da planilha não contém linhas; mantive os dados exibidos.");
@@ -360,7 +362,14 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
       }
     };
     const interval = window.setInterval(atualizarSeNecessario, 5 * 60 * 1000);
-    return () => window.clearInterval(interval);
+    const atualizarAoRetomarAba = () => {
+      if (document.visibilityState === "visible") void atualizarSeNecessario();
+    };
+    document.addEventListener("visibilitychange", atualizarAoRetomarAba);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", atualizarAoRetomarAba);
+    };
   }, [baseVersion, baseEndDate, trpcUtils]);
 
   // Preparar os dados tratados com as regras CEMAG
