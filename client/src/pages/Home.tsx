@@ -98,6 +98,13 @@ const obterPeriodoMesAtual = () => {
   };
 };
 
+const dentroDoPeriodoAnualComparavel = (data: Date, dataInicio: string, dataFim: string) => {
+  const mesDia = `${String(data.getMonth() + 1).padStart(2, "0")}-${String(data.getDate()).padStart(2, "0")}`;
+  const inicio = dataInicio ? dataInicio.slice(5) : "01-01";
+  const fim = dataFim ? dataFim.slice(5) : "12-31";
+  return inicio <= fim ? mesDia >= inicio && mesDia <= fim : mesDia >= inicio || mesDia <= fim;
+};
+
 const CAPITAIS_ESTADOS: Record<string, string> = { AC: "Rio Branco", AL: "Maceió", AP: "Macapá", AM: "Manaus", BA: "Salvador", CE: "Fortaleza", DF: "Brasília", ES: "Vitória", GO: "Goiânia", MA: "São Luís", MT: "Cuiabá", MS: "Campo Grande", MG: "Belo Horizonte", PA: "Belém", PB: "João Pessoa", PR: "Curitiba", PE: "Recife", PI: "Teresina", RJ: "Rio de Janeiro", RN: "Natal", RS: "Porto Alegre", RO: "Porto Velho", RR: "Boa Vista", SC: "Florianópolis", SP: "São Paulo", SE: "Aracaju", TO: "Palmas" };
 const REGIOES_BRASIL = ["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"];
 const UFS_POR_REGIAO: Record<string, string[]> = {
@@ -623,16 +630,40 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
   const [apresentacaoBlocoExtra, setApresentacaoBlocoExtra] = useState<boolean>(false);
 
   // Ano x Ano
+  const dadosComparativoYoY = useMemo(() => dados.filter((d) => {
+    if (!filtros.considerarTodasFormas && (filtros.tiposVendaSelecionados.length === 0 || !filtros.tiposVendaSelecionados.includes(d.tipo_venda))) return false;
+    if (filtros.familiasExcluidas.includes(d.familia)) return false;
+    if (filtros.regioes.length > 0 && !filtros.regioes.includes(d.regiao)) return false;
+    if (filtros.ufs.length > 0 && !filtros.ufs.includes(d.uf)) return false;
+    if (filtros.cidades.length > 0 && !filtros.cidades.includes(d.cidade)) return false;
+    if (filtros.representantes.length > 0 && !filtros.representantes.includes(d.representante)) return false;
+    if (filtros.listasPreco.length > 0 && !filtros.listasPreco.includes(d.lista_preco_uf)) return false;
+    if (filtros.clientes.length > 0 && !filtros.clientes.includes(d.cliente)) return false;
+    if (filtros.clientesBase.length > 0 && !filtros.clientesBase.includes(d.cliente_base)) return false;
+    if (filtros.categorias.length > 0 && !filtros.categorias.includes(d.categoria_produto)) return false;
+    if (filtros.descricoesGenericas.length > 0 && !filtros.descricoesGenericas.includes(d.descricao_generica)) return false;
+    if (filtros.gruposModelo.length > 0 && !filtros.gruposModelo.includes(d.grupo_modelo)) return false;
+    if (filtros.familias.length > 0 && !filtros.familias.includes(d.familia)) return false;
+    if (filtros.tiposProduto.length > 0 && !filtros.tiposProduto.includes(d.tipo_produto)) return false;
+    if (filtros.cores.length > 0 && !filtros.cores.includes(d.cor)) return false;
+    if (filtros.buscaProduto.trim() && !d.produto.toLowerCase().includes(filtros.buscaProduto.trim().toLowerCase())) return false;
+    return dentroDoPeriodoAnualComparavel(d.data_emissao, filtros.dataInicio, filtros.dataFim);
+  }), [dados, filtros]);
   const anosDisponiveisYoY = useMemo(() => {
-    return Array.from(new Set(dadosFiltrados.map((d) => d.ano))).sort((a, b) => b - a);
-  }, [dadosFiltrados]);
-  const [anoBaseYoY, setAnoBaseYoY] = useState<number>(2024);
-  const [anoCompYoY, setAnoCompYoY] = useState<number>(2025);
+    return Array.from(new Set(dadosComparativoYoY.map((d) => d.ano))).sort((a, b) => b - a);
+  }, [dadosComparativoYoY]);
+  const [anoBaseYoY, setAnoBaseYoY] = useState<number>(0);
+  const [anoCompYoY, setAnoCompYoY] = useState<number>(0);
   const [yoyMesesEquiv, setYoyMesesEquiv] = useState<boolean>(true);
   const [anosSelecionadosYoY, setAnosSelecionadosYoY] = useState<number[]>([]);
   const [metricaYoY, setMetricaYoY] = useState<MetricaComparativoAnual>("faturamento");
 
   useEffect(() => {
+    if (!anosDisponiveisYoY.length) return;
+    const anoMaisRecente = anosDisponiveisYoY[0];
+    const anoAnteriorMaisRecente = anosDisponiveisYoY[1] ?? anoMaisRecente;
+    setAnoBaseYoY((atual) => anosDisponiveisYoY.includes(atual) ? atual : anoAnteriorMaisRecente);
+    setAnoCompYoY((atual) => anosDisponiveisYoY.includes(atual) ? atual : anoMaisRecente);
     setAnosSelecionadosYoY((atuais) => {
       if (atuais.length === 0) return anosDisponiveisYoY;
       return atuais.filter((ano) => anosDisponiveisYoY.includes(ano));
@@ -2052,7 +2083,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
                   {/* Comparativo de todos os anos com seleção independente */}
                   {(() => {
                     const coresAnos = ["#38BDF8", "#F97316", "#A78BFA", "#22C55E", "#F43F5E", "#FACC15", "#14B8A6", "#FB7185", "#60A5FA", "#C084FC"];
-                    const comparativoTodosAnos = gerarComparativoAnual(dadosFiltrados, anosSelecionadosYoY, metricaYoY);
+                    const comparativoTodosAnos = gerarComparativoAnual(dadosComparativoYoY, anosSelecionadosYoY, metricaYoY);
                     const colunasAnos = anosSelecionadosYoY.map(String);
 
                     return (
@@ -2098,8 +2129,8 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
                   })()}
 
                   {(() => {
-                    const dadosAnoBase = dadosFiltrados.filter((d) => d.ano === anoBaseYoY);
-                    const dadosAnoComp = dadosFiltrados.filter((d) => d.ano === anoCompYoY);
+                    const dadosAnoBase = dadosComparativoYoY.filter((d) => d.ano === anoBaseYoY);
+                    const dadosAnoComp = dadosComparativoYoY.filter((d) => d.ano === anoCompYoY);
 
                     let mesesConsiderados = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
                     if (yoyMesesEquiv) {
@@ -2115,6 +2146,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
                     const valorComp = calcularMetricaComparativo(compFiltradaM, metricaYoY);
                     const varAbs = valorComp - valorBase;
                     const varPct = valorBase > 0 ? varAbs / valorBase : 0;
+                    const temMesesComparados = mesesConsiderados.length > 0;
 
                     const comparativoMensal = mesesConsiderados.map((m) => {
                       const fBaseM = calcularMetricaComparativo(baseFiltradaM.filter((d) => d.mes_num === m), metricaYoY);
@@ -2131,21 +2163,21 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
                         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
                           <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl">
                             <span className="text-xs text-slate-400">{ROTULOS_METRICA_YOY[metricaYoY]} {anoBaseYoY}</span>
-                            <div className="text-xl font-bold text-white mt-1">{formatarMetricaYoY(valorBase, metricaYoY)}</div>
+                            <div className="text-xl font-bold text-white mt-1">{temMesesComparados ? formatarMetricaYoY(valorBase, metricaYoY) : "—"}</div>
                           </div>
                           <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl">
                             <span className="text-xs text-slate-400">{ROTULOS_METRICA_YOY[metricaYoY]} {anoCompYoY}</span>
-                            <div className="text-xl font-bold text-orange-400 mt-1">{formatarMetricaYoY(valorComp, metricaYoY)}</div>
+                            <div className="text-xl font-bold text-orange-400 mt-1">{temMesesComparados ? formatarMetricaYoY(valorComp, metricaYoY) : "—"}</div>
                           </div>
                           <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl">
                             <span className="text-xs text-slate-400">Variação no Período</span>
                             <div className={`text-xl font-bold mt-1 ${varAbs >= 0 ? "text-green-400" : "text-red-400"}`}>
-                              {formatarMetricaYoY(varAbs, metricaYoY)} ({formatarPercentual(varPct)})
+                              {temMesesComparados ? `${formatarMetricaYoY(varAbs, metricaYoY)} (${formatarPercentual(varPct)})` : "—"}
                             </div>
                           </div>
                           <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl">
                             <span className="text-xs text-slate-400">Meses comparados</span>
-                            <div className="text-xl font-bold text-sky-400 mt-1">{mesesConsiderados.length} meses</div>
+                            <div className="text-xl font-bold text-sky-400 mt-1">{mesesConsiderados.length} {mesesConsiderados.length === 1 ? "mês" : "meses"}</div>
                           </div>
                         </div>
 
@@ -2155,6 +2187,11 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
                             Evolução mensal — {ROTULOS_METRICA_YOY[metricaYoY]} — {anoBaseYoY} vs {anoCompYoY}
                           </h3>
                           <div className="h-72 w-full">
+                            {!temMesesComparados ? (
+                              <div className="h-full flex items-center justify-center rounded-lg border border-dashed border-slate-700 px-6 text-center text-sm text-slate-400">
+                                Não há meses com registros nos dois anos dentro do período selecionado. Ajuste o período ou desative “Somente meses equivalentes”.
+                              </div>
+                            ) : (
                             <ResponsiveContainer width="100%" height="100%">
                               <BarChart data={comparativoMensal} margin={{ top: 10, right: 30, left: 30, bottom: 42 }}>
                                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.5} />
@@ -2169,6 +2206,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
                                 <Bar dataKey={String(anoCompYoY)} fill={CEMAG_ORANGE} radius={[4, 4, 0, 0]} />
                               </BarChart>
                             </ResponsiveContainer>
+                            )}
                           </div>
                         </div>
                       </>
