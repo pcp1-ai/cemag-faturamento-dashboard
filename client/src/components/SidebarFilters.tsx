@@ -174,8 +174,10 @@ export const SidebarFilters: React.FC<SidebarFiltersProps> = ({
     addArray("regioes", "Região", filtros.regioes);
     addArray("ufs", "UF", filtros.ufs);
     addArray("cidades", "Cidade", filtros.cidades);
-    if (filtros.buscaProduto.trim()) etiquetas.push({ id: "busca-produto", label: `Produto: ${filtros.buscaProduto}`, limpar: () => setFiltros((prev) => ({ ...prev, buscaProduto: "" })) });
-    if (filtros.buscaGeral.trim()) etiquetas.push({ id: "busca-geral", label: `Busca: ${filtros.buscaGeral}`, limpar: () => setFiltros((prev) => ({ ...prev, buscaGeral: "" })) });
+    const buscaProduto = filtros.buscaProduto || "";
+    const buscaGeral = filtros.buscaGeral || "";
+    if (buscaProduto.trim()) etiquetas.push({ id: "busca-produto", label: `Produto: ${buscaProduto}`, limpar: () => setFiltros((prev) => ({ ...prev, buscaProduto: "" })) });
+    if (buscaGeral.trim()) etiquetas.push({ id: "busca-geral", label: `Busca: ${buscaGeral}`, limpar: () => setFiltros((prev) => ({ ...prev, buscaGeral: "" })) });
     return etiquetas;
   }, [filtros, setFiltros]);
 
