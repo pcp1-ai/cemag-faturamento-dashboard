@@ -394,6 +394,68 @@
   .cemag-dashboard.tema-black .bg-\[\#0E131F\] {
     background-color: var(--cemag-surface-soft) !important;
   }
+
+  /* Keep the filter workspace dark in both dashboard themes. */
+  .cemag-dashboard .cemag-filter-dark [class*="bg-slate-950"] {
+    background-color: #090b0d !important;
+  }
+
+  .cemag-dashboard .cemag-filter-dark [class*="bg-slate-900"] {
+    background-color: #15191e !important;
+  }
+
+  .cemag-dashboard .cemag-filter-dark [class*="bg-slate-800"] {
+    background-color: #20252b !important;
+  }
+
+  .cemag-dashboard .cemag-filter-dark [class*="border-slate-"] {
+    border-color: #303840 !important;
+  }
+
+  .cemag-dashboard .cemag-filter-dark [class*="text-white"],
+  .cemag-dashboard .cemag-filter-dark [class*="text-slate-100"],
+  .cemag-dashboard .cemag-filter-dark [class*="text-slate-200"],
+  .cemag-dashboard .cemag-filter-dark [class*="text-slate-300"] {
+    color: #e7ebef !important;
+  }
+
+  .cemag-dashboard .cemag-filter-dark [class*="text-slate-400"],
+  .cemag-dashboard .cemag-filter-dark [class*="text-slate-500"],
+  .cemag-dashboard .cemag-filter-dark [class*="text-slate-600"] {
+    color: #9aa4ae !important;
+  }
+
+  .cemag-dashboard .cemag-filter-dark [class*="hover\\:bg-slate-"]:hover {
+    background-color: #252b32 !important;
+  }
+
+  .cemag-dashboard .cemag-filter-dark input,
+  .cemag-dashboard .cemag-filter-dark select,
+  .cemag-dashboard .cemag-filter-dark textarea {
+    background-color: #090b0d !important;
+    border-color: #303840 !important;
+    color: #e7ebef !important;
+  }
+
+  .cemag-dashboard .cemag-filter-dark input::placeholder,
+  .cemag-dashboard .cemag-filter-dark textarea::placeholder {
+    color: #7d8791 !important;
+  }
+}
+
+@media (max-width: 1279px) and (max-height: 480px) {
+  .cemag-dashboard .cemag-filter-dark .filter-mobile-status {
+    display: none;
+  }
+
+  .cemag-dashboard .cemag-filter-dark > header {
+    min-height: 3.5rem;
+    padding-block: 0.5rem;
+  }
+
+  .cemag-dashboard .cemag-filter-dark > footer {
+    padding-block: 0.5rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
