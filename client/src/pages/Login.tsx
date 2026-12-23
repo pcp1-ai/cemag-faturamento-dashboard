@@ -1,10 +1,8 @@
 import React, { FormEvent, useEffect, useState } from "react";
 import { LockKeyhole, Mail, ShieldCheck, Eye, EyeOff, AlertCircle } from "lucide-react";
-import Papa from "papaparse";
 import { trpc } from "../lib/trpc";
 
 const EMAIL_CEMAG_REGEX = /^[^\s@]+@(cemag|itaueira)\.com\.br$/i;
-const SENHA_PADRAO = "000000";
 const ADMIN_EMAIL = "pcp1@cemag.com.br";
 
 interface LoginProps {
@@ -35,26 +33,9 @@ export default function Login({ onAuthenticated, mensagemInicial = "" }: LoginPr
       setPeriodoHistorico(texto);
       try { localStorage.setItem("cemag_base_periodo", JSON.stringify(periodo)); } catch { /* segue apenas em memória */ }
     };
-    const carregarFallbackPublico = async () => {
-      try {
-        const resposta = await fetch("/data/tabelaFaturamento.csv");
-        if (!resposta.ok) return;
-        const texto = await resposta.text();
-        const parsed = Papa.parse<Record<string, string>>(texto, { header: true, skipEmptyLines: true });
-        const linhas = parsed.data || [];
-        const primeira = linhas[0] || {};
-        const chaveData = Object.keys(primeira).find((chave) => {
-          const normalizada = chave.toLowerCase().replace(/[áàãâ]/g, "a");
-          return normalizada.includes("bai_movimentac") || normalizada.includes("data_movimentacao") || normalizada.includes("bai_emissao");
-        });
-        if (!chaveData) return;
-        const anos = linhas.map((linha) => String(linha[chaveData] || "").match(/\b(19\d{2}|20\d{2})\b/)?.[1]).filter(Boolean).map(Number);
-        if (anos.length) salvarPeriodo({ anoInicio: Math.min(...anos), anoFim: Math.max(...anos) });
-      } catch { /* mantém o estado salvo ou o texto de indisponibilidade */ }
-    };
+    // O período vem só da API (sem baixar a base pública); sem resposta, mantém o valor salvo.
     const periodo = periodoQuery.data;
     if (periodo?.anoInicio && periodo.anoFim) salvarPeriodo(periodo);
-    else void carregarFallbackPublico();
     return () => { cancelado = true; };
   }, [periodoQuery.data]);
   const [email, setEmail] = useState("");
@@ -72,8 +53,9 @@ export default function Login({ onAuthenticated, mensagemInicial = "" }: LoginPr
       setErro("Use um e-mail corporativo terminado em @cemag.com.br ou @itaueira.com.br.");
       return;
     }
-    if (senha !== SENHA_PADRAO) {
-      setErro("Senha inválida. Verifique a senha informada e tente novamente.");
+    // A senha é validada somente no servidor; nunca deve existir no código do navegador.
+    if (!senha) {
+      setErro("Informe a senha.");
       return;
     }
 
@@ -155,4 +137,4 @@ export default function Login({ onAuthenticated, mensagemInicial = "" }: LoginPr
   );
 }
 
-export { ADMIN_EMAIL, EMAIL_CEMAG_REGEX, SENHA_PADRAO };
+export { ADMIN_EMAIL, EMAIL_CEMAG_REGEX };

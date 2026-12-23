@@ -119,3 +119,11 @@ temp/
 # Manus version file (auto-generated, not part of source)
 client/public/__manus__/version.json
 .project-config.json
+
+# Saída do build do Vite (gerada em /public na raiz; não confundir com client/public)
+/public/
+
+# Dados sensíveis de negócio: nunca versionar nem servir como arquivo estático
+dados-locais/
+*.csv
+!client/public/data/*.geojson

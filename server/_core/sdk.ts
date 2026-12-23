@@ -1,4 +1,5 @@
 import { AXIOS_TIMEOUT_MS, COOKIE_NAME, ONE_YEAR_MS, decodeOAuthState } from "@shared/const";
+import { resolveSessionSecret } from "../cemagAuth";
 import { ForbiddenError } from "@shared/_core/errors";
 import axios, { type AxiosInstance } from "axios";
 import { parse as parseCookieHeader } from "cookie";
@@ -154,7 +155,9 @@ class SDKServer {
   }
 
   private getSessionSecret() {
-    const secret = ENV.cookieSecret;
+    // Mesma regra do login CEMAG: nunca assina/valida com segredo vazio ou público em produção.
+    const secret = resolveSessionSecret();
+    if (!secret) throw new Error("Nenhum segredo de sessão configurado (defina JWT_SECRET).");
     return new TextEncoder().encode(secret);
   }
 

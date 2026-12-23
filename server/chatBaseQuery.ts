@@ -1,4 +1,4 @@
-import { CHAT_BUSINESS_DICTIONARY, normalizarTermoChat } from "../shared/chatDictionary";
+import { CHAT_BUSINESS_DICTIONARY, normalizarTermoChat, type ChatDictionaryEntry } from "../shared/chatDictionary";
 
 export type ChatQueryResult = {
   status: "answered" | "ambiguous" | "no_match";
@@ -298,7 +298,7 @@ export function queryPublishedBase(
     .flatMap((entry) => entry.aliases.map((alias) => ({ entry, alias: normalizarTermoChat(alias) })))
     .filter(({ alias }) => alias && (` ${q} `).includes(` por ${alias} `))
     .sort((a, b) => b.alias.length - a.alias.length);
-  let groupEntry = groupCandidates[0]?.entry || CHAT_BUSINESS_DICTIONARY.find((entry) => ["representante", "cliente", "municipio", "uf", "produto", "tipo_produto", "categoria_produto", "modelo", "familia", "regiao", "tipo_venda", "cor", "grupo_modelo", "lista_preco_uf", "descricao_generica", "pedido"].includes(entry.canonical) && entry.aliases.some((alias) => (` ${q} `).includes(` ${normalizarTermoChat(alias)} `)));
+  let groupEntry: ChatDictionaryEntry | undefined = groupCandidates[0]?.entry || CHAT_BUSINESS_DICTIONARY.find((entry) => ["representante", "cliente", "municipio", "uf", "produto", "tipo_produto", "categoria_produto", "modelo", "familia", "regiao", "tipo_venda", "cor", "grupo_modelo", "lista_preco_uf", "descricao_generica", "pedido"].includes(entry.canonical) && entry.aliases.some((alias) => (` ${q} `).includes(` ${normalizarTermoChat(alias)} `)));
   const asksRankedDay = /\b(melhor dia|pior dia)\b/.test(q) || (/\bdia\b/.test(q) && /\b(maior|mais|menor|menos|pico)\b/.test(q));
   const asksRankedMonth = /\b(mes|periodo)\b/.test(q)
     && /\b(maior|mais|melhor|pico)\b/.test(q)
