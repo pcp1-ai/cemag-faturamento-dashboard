@@ -6,6 +6,7 @@ export interface TransacaoRaw {
 export interface TransacaoTratada {
   id: string;
   produto: string;
+  codigo_recurso?: string;
   tipo_produto: string;
   cor: string;
   cliente: string;
@@ -401,6 +402,7 @@ export function prepararDados(
   const colunasExistentes = Object.keys(linhasRaw[0] || {});
   const colunas = {
     produto: encontrarColuna(colunasExistentes, ["1o. Agrupamento", "agrupamento", "produto", "item", "carreta"]),
+    codigo_recurso: encontrarColuna(colunasExistentes, ["VRA_CLASSE.CLASSERECURSO", "codigo recurso", "cod recurso", "classe recurso"]),
     cliente: encontrarColuna(colunasExistentes, ["BAI_PESSOA.CODIGO", "cliente", "pessoa", "cod_cliente"]),
     cidade_planilha: encontrarColuna(colunasExistentes, ["CIDADE", "cidade"]),
     cidade_estado: encontrarColuna(colunasExistentes, ["CIDADE+ ESTADO", "cidade estado", "cidade_estado", "cidade uf", "cidade+estado"]),
@@ -547,6 +549,7 @@ export function prepararDados(
     dadosTratados.push({
       id: `${pedido}_${idx}`,
       produto,
+      codigo_recurso: colunas.codigo_recurso ? String(row[colunas.codigo_recurso] ?? "").trim() : "",
       tipo_produto: tipoProduto,
       cor,
       cliente,

@@ -1,17 +1,36 @@
 import { z } from "zod";
 import { COOKIE_NAME } from "@shared/const";
-import { clearCemagSession, createCemagSession, validateCemagCredentials } from "./cemagAuth";
+import { clearCemagSession, createCemagSession, validateCemagCredentials, getClientIp, isLoginLocked, registerFailedLogin, clearFailedLogins } from "./cemagAuth";
 import { upsertExternalSnapshot } from "./db";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
-import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
+import { adminProcedure, protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { obterFatoresExternos } from "./externalFactors";
 import { queryPublishedBase } from "./chatBaseQuery";
 import { buildChatSuggestions } from "./chatSuggestions";
-import { getGoogleSheetBase, getGoogleSheetPage, getGoogleSheetRows } from "./googleSheets";
+import { getCompanySettings, getGoogleSheetBase, getGoogleSheetPage, getGoogleSheetRows, saveCompanySettings } from "./googleSheets";
 import { getFaturamentoAnalytics } from "./faturamentoAnalytics";
 import { formatChatResponse } from "./chatResponse";
 import { CHAT_BUSINESS_DICTIONARY } from "../shared/chatDictionary";
+
+const companySettingsInput = z.object({
+  calendar: z.object({
+    workingWeekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7).refine((days) => new Set(days).size === days.length),
+    closures: z.array(z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), label: z.string().trim().min(1).max(120) })).max(1000),
+    workingOverrides: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(1000),
+  }),
+  targets: z.array(z.object({ ano: z.number().int().min(2000).max(2200), mes: z.number().int().min(1).max(12), meta: z.number().finite().min(0).max(1_000_000_000_000) })).max(1500)
+    .refine((targets) => new Set(targets.map(({ ano, mes }) => `${ano}-${mes}`)).size === targets.length),
+}).superRefine((value, ctx) => {
+  for (const item of [...value.calendar.closures, ...value.calendar.workingOverrides.map((date) => ({ date, label: "" }))]) {
+    const [year, month, day] = item.date.split("-").map(Number);
+    const parsed = new Date(year, month - 1, day);
+    if (parsed.getFullYear() !== year || parsed.getMonth() !== month - 1 || parsed.getDate() !== day) {
+      ctx.addIssue({ code: "custom", message: "Data invÃ¡lida no calendÃ¡rio.", path: ["calendar"] });
+      break;
+    }
+  }
+});
 
 function extrairAno(valor: unknown): number | null {
   const texto = String(valor ?? "").trim();
@@ -64,9 +83,15 @@ export const appRouter = router({
       .input(z.object({ email: z.string().email(), password: z.string().min(1) }))
       .mutation(async ({ input, ctx }) => {
         const email = input.email.trim().toLowerCase();
+        const ip = getClientIp(ctx.req);
+        if (isLoginLocked(email, ip)) {
+          return { success: false as const, message: "Muitas tentativas inválidas. Aguarde 15 minutos e tente novamente." };
+        }
         if (!validateCemagCredentials(email, input.password)) {
+          registerFailedLogin(email, ip);
           return { success: false as const, message: "E-mail corporativo ou senha inválidos. Use @cemag.com.br ou @itaueira.com.br." };
         }
+        clearFailedLogins(email, ip);
         await createCemagSession(ctx.res, ctx.req, email);
         return { success: true as const, email };
       }),
@@ -109,6 +134,17 @@ export const appRouter = router({
   }),
   cemag: router({
     sharedBase: protectedProcedure.query(() => getGoogleSheetBase()),
+    companySettings: protectedProcedure.query(() => getCompanySettings()),
+    saveCompanySettings: adminProcedure
+      .input(companySettingsInput)
+      .mutation(async ({ input }) => {
+        try {
+          return await saveCompanySettings(input);
+        } catch (error) {
+          console.error("[CompanySettings] Falha ao salvar calendÃ¡rio/metas no Google Sheets:", error);
+          throw new Error("NÃ£o foi possÃ­vel salvar. Verifique se a conta de serviÃ§o do Google tem permissÃ£o de editor na planilha.");
+        }
+      }),
     sharedBaseRows: protectedProcedure
       .input(z.object({ version: z.string().min(1).max(180), offset: z.number().int().min(0), limit: z.number().int().min(1).max(1000) }))
       .query(({ input }) => getGoogleSheetPage(input.version, input.offset, input.limit)),

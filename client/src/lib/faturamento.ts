@@ -1,6 +1,8 @@
 import Papa from "papaparse";
 import * as XLSX from "xlsx";
 import type { ResumoAgregado, TransacaoTratada } from "@shared/faturamentoData";
+import { DEFAULT_COMPANY_SETTINGS, type CompanyCalendarSettings } from "@shared/companySettings";
+import { countElapsedWorkingDaysInMonth, countWorkingDaysInMonth } from "./businessCalendar";
 export * from "@shared/faturamentoData";
 export function formatarMoeda(v: number | null | undefined): string {
   if (v === null || v === undefined || isNaN(v)) return "-";
@@ -1042,7 +1044,7 @@ function preverAutomatico(chaves: string[], valores: number[], tamanhoTreino: nu
   return cemagWape < baseWape ? preverCemagAdaptativo(chaves, valores, tamanhoTreino, mesAlvo) : preverComModelo(chaves, valores, tamanhoTreino, mesAlvo, modelo);
 }
 
-export function gerarPrevisaoMensal(dados: TransacaoTratada[], horizonte = 6, metrica = "Faturamento", opcoes?: { incluirMesVigente?: boolean; modelo?: ModeloPrevisaoSelecionado; fatoresExternos?: FatorExternoPrevisao[] }): { serie: PrevisaoMensal[]; mape: number | null; metodo: string; historicoMeses: number; metrica: string } {
+export function gerarPrevisaoMensal(dados: TransacaoTratada[], horizonte = 6, metrica = "Faturamento", opcoes?: { incluirMesVigente?: boolean; modelo?: ModeloPrevisaoSelecionado; fatoresExternos?: FatorExternoPrevisao[]; calendario?: CompanyCalendarSettings }): { serie: PrevisaoMensal[]; mape: number | null; metodo: string; historicoMeses: number; metrica: string } {
   const mensal = new Map<string, number>();
   const porMes = new Map<string, TransacaoTratada[]>();
   for (const d of dados) {
@@ -1050,6 +1052,19 @@ export function gerarPrevisaoMensal(dados: TransacaoTratada[], horizonte = 6, me
     porMes.get(d.ano_mes)!.push(d);
   }
   for (const [mes, rows] of porMes) mensal.set(mes, valorMensalPrevisao(rows, metrica));
+  const totaisMensais = new Map(mensal);
+  const calendario = opcoes?.calendario ?? DEFAULT_COMPANY_SETTINGS.calendar;
+  const agora = new Date();
+  const mesAtual = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, "0")}`;
+  if (calendario) {
+    for (const [mes, total] of mensal) {
+      const [ano, numeroMes] = mes.split("-").map(Number);
+      const diasUteis = mes === mesAtual
+        ? countElapsedWorkingDaysInMonth(ano, numeroMes, agora, calendario)
+        : countWorkingDaysInMonth(ano, numeroMes, calendario);
+      mensal.set(mes, total / Math.max(1, diasUteis));
+    }
+  }
   const observadas = Array.from(mensal.keys()).sort();
   const chaves: string[] = [];
   if (observadas.length) {
@@ -1066,8 +1081,6 @@ export function gerarPrevisaoMensal(dados: TransacaoTratada[], horizonte = 6, me
   }
   if (chaves.length < 6) return { serie: [], mape: null, metodo: "Histórico insuficiente", historicoMeses: chaves.length, metrica };
   const incluirMesVigente = opcoes?.incluirMesVigente ?? true;
-  const agora = new Date();
-  const mesAtual = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, "0")}`;
   if (incluirMesVigente && chaves[chaves.length - 1] < mesAtual) {
     chaves.push(mesAtual);
     mensal.set(mesAtual, 0);
@@ -1099,7 +1112,8 @@ export function gerarPrevisaoMensal(dados: TransacaoTratada[], horizonte = 6, me
   const slope = xs.reduce((a, x, i) => a + (x - xbar) * (janela[i] - ybar), 0) / den;
   const intercept = ybar - slope * xbar;
   const modeloSelecionado = selecionarModelo(chaves, valoresTreino, valoresTreino.length);
-  const previsoes: PrevisaoMensal[] = chaves.map((k, i) => ({ ano_mes: k, mes_num: Number(k.split("-")[1]), realizado: valores[i], previsao: null, previsao_retroativa: null, erro_retroativo: null, tipo: "Histórico" }));
+  const diasPeriodoMes = (ano: number, mes: number) => calendario ? countWorkingDaysInMonth(ano, mes, calendario) : new Date(ano, mes, 0).getDate();
+  const previsoes: PrevisaoMensal[] = chaves.map((k, i) => ({ ano_mes: k, mes_num: Number(k.split("-")[1]), realizado: totaisMensais.get(k) ?? valores[i], previsao: null, previsao_retroativa: null, erro_retroativo: null, tipo: "Histórico" }));
   // Backtest visual: estima cada mês usando somente os meses anteriores.
   for (let i = 6; i < chaves.length; i++) {
     if (mesVigente && i === chaves.length - 1) continue;
@@ -1121,14 +1135,16 @@ export function gerarPrevisaoMensal(dados: TransacaoTratada[], horizonte = 6, me
         : opcoes?.modelo === "automatico"
           ? preverAutomatico(chaves, valores, i, Number(chaves[i].split("-")[1]))
           : preverComModelo(chaves, valores, i, Number(chaves[i].split("-")[1]), modeloSelecionado);
-    previsoes[i].previsao_retroativa = previstoRetro;
-    previsoes[i].erro_retroativo = valores[i] ? ((previstoRetro - valores[i]) / valores[i]) * 100 : null;
+    const [anoRetro, mesRetro] = chaves[i].split("-").map(Number);
+    previsoes[i].previsao_retroativa = previstoRetro * diasPeriodoMes(anoRetro, mesRetro);
+    const realizadoRetro = totaisMensais.get(chaves[i]) ?? valores[i];
+    previsoes[i].erro_retroativo = realizadoRetro ? ((previsoes[i].previsao_retroativa! - realizadoRetro) / realizadoRetro) * 100 : null;
   }
   if (mesVigente && previsoes.length) {
-    const diasNoMes = new Date(agora.getFullYear(), agora.getMonth() + 1, 0).getDate();
-    const diasDecorridos = Math.max(1, Math.min(diasNoMes, agora.getDate()));
+    const diasNoMes = diasPeriodoMes(agora.getFullYear(), agora.getMonth() + 1);
+    const diasDecorridos = Math.max(1, calendario ? countElapsedWorkingDaysInMonth(agora.getFullYear(), agora.getMonth() + 1, agora, calendario) : Math.min(diasNoMes, agora.getDate()));
     const mesNumero = agora.getMonth() + 1;
-    const parcialAtual = valores[valores.length - 1] || 0;
+    const parcialAtual = totaisMensais.get(mesAtual) || 0;
     const tendenciaMesAtual = modeloTcc
       ? preverHibridoTcc(chaves, valoresTreino, valoresTreino.length, mesNumero, fatoresExternos).valor
       : modeloCemag
@@ -1136,10 +1152,10 @@ export function gerarPrevisaoMensal(dados: TransacaoTratada[], horizonte = 6, me
         : opcoes?.modelo === "automatico"
           ? preverAutomatico(chaves, valoresTreino, valoresTreino.length, mesNumero)
           : Math.max(0, (intercept + slope * (ultimos + 1)) * (mediasSazonais[mesNumero] || 1));
-    const estimativaFechamento = parcialAtual > 0 ? Math.max(0, parcialAtual * diasNoMes / diasDecorridos) : tendenciaMesAtual;
+    const estimativaFechamento = parcialAtual > 0 ? Math.max(0, parcialAtual * diasNoMes / diasDecorridos) : tendenciaMesAtual * diasNoMes;
     const referencias = dados.filter((item) => item.mes_num === mesNumero && item.ano !== agora.getFullYear());
-    const totaisHistoricos = Array.from(new Set(referencias.map((item) => item.ano))).map((ano) => valorMensalPrevisao(referencias.filter((item) => item.ano === ano), metrica)).filter((value) => Number.isFinite(value));
-    const referenciaHistoricaMes = totaisHistoricos.length ? totaisHistoricos.reduce((sum, value) => sum + value, 0) / totaisHistoricos.length : null;
+    const totaisHistoricosPorDiaUtil = Array.from(new Set(referencias.map((item) => item.ano))).map((ano) => valorMensalPrevisao(referencias.filter((item) => item.ano === ano), metrica) / Math.max(1, diasPeriodoMes(ano, mesNumero))).filter((value) => Number.isFinite(value));
+    const referenciaHistoricaMes = totaisHistoricosPorDiaUtil.length ? (totaisHistoricosPorDiaUtil.reduce((sum, value) => sum + value, 0) / totaisHistoricosPorDiaUtil.length) * diasNoMes : null;
     const atual = previsoes[previsoes.length - 1];
     previsoes[previsoes.length - 1] = { ...atual, realizado: null, realizado_parcial: parcialAtual > 0 ? atual.realizado : null, estimativa_fechamento: estimativaFechamento, referencia_historica_mes: referenciaHistoricaMes, dias_decorridos: parcialAtual > 0 ? diasDecorridos : 0, dias_periodo: diasNoMes, previsao: estimativaFechamento, mes_vigente: true, tipo: "Previsão" };
   }
@@ -1148,14 +1164,14 @@ export function gerarPrevisaoMensal(dados: TransacaoTratada[], horizonte = 6, me
     const dt = new Date(ultimo.getFullYear(), ultimo.getMonth() + i, 1);
     const mes = dt.getMonth() + 1;
     const base = Math.max(0, intercept + slope * (ultimos + i));
-    const valor = modeloTcc
+    const taxaDiaUtil = modeloTcc
       ? preverHibridoTcc(chaves, valoresTreino, valoresTreino.length, mes, fatoresExternos).valor
       : modeloCemag
         ? preverCemagAdaptativo(chaves, valoresTreino, valoresTreino.length, mes, undefined, i)
         : opcoes?.modelo === "automatico"
           ? preverAutomatico(chaves, valoresTreino, valoresTreino.length, mes)
           : preverComModelo(chaves, valores, valoresTreino.length, mes, modeloSelecionado);
-    previsoes.push({ ano_mes: `${dt.getFullYear()}-${String(mes).padStart(2, "0")}`, mes_num: mes, realizado: null, previsao: valor, tipo: "Previsão" });
+    previsoes.push({ ano_mes: `${dt.getFullYear()}-${String(mes).padStart(2, "0")}`, mes_num: mes, realizado: null, previsao: taxaDiaUtil * diasPeriodoMes(dt.getFullYear(), mes), tipo: "Previsão" });
   }
   const hibridoComFatores = modeloTcc && horizonte > 0
     ? preverHibridoTcc(chaves, valoresTreino, valoresTreino.length, Number(previsoes.at(-horizonte)!.ano_mes.split("-")[1]), fatoresExternos).usouFatores

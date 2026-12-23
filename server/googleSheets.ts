@@ -1,7 +1,8 @@
 import { createHash, createSign } from "node:crypto";
+import { COMPANY_SETTINGS_SHEET, DEFAULT_COMPANY_SETTINGS, type CompanySettings } from "../shared/companySettings";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly";
+const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 const EXPECTED_HEADERS = [
   "1o. Agrupamento", "VRA_CLASSE.CLASSERECURSO", "BAI_PESSOA.CODIGO",
   "BAI_RECURSO.DESCRICAOGENERICA", "BAI_RECURSO.CLASSE.NOME", "BAI_QUANTIDADE",
@@ -148,4 +149,70 @@ export async function getGoogleSheetRows(version?: string): Promise<Record<strin
 export async function getGoogleSheetPage(version: string, offset: number, limit: number) {
   const snapshot = await getSnapshotForVersion(version);
   return snapshot.rows.slice(offset, offset + limit).map((row, index) => ({ rowNumber: offset + index + 1, payload: JSON.stringify(row) }));
+}
+
+async function findCompanySettingsSheet(token: string): Promise<number | null> {
+  const spreadsheetId = requiredEnv("GOOGLE_SPREADSHEET_ID");
+  const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}`);
+  url.searchParams.set("fields", "sheets.properties(sheetId,title)");
+  const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  if (!response.ok) throw new Error(`NÃ£o foi possÃ­vel consultar as abas de configuraÃ§Ã£o do Google Sheets (HTTP ${response.status}).`);
+  const body = await response.json() as { sheets?: Array<{ properties?: { sheetId?: number; title?: string } }> };
+  return body.sheets?.find((sheet) => sheet.properties?.title === COMPANY_SETTINGS_SHEET)?.properties?.sheetId ?? null;
+}
+
+async function ensureCompanySettingsSheet(token: string): Promise<void> {
+  if (await findCompanySettingsSheet(token) != null) return;
+  const spreadsheetId = requiredEnv("GOOGLE_SPREADSHEET_ID");
+  const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ requests: [{ addSheet: { properties: { title: COMPANY_SETTINGS_SHEET } } }] }),
+  });
+  if (!response.ok) throw new Error(`NÃ£o foi possÃ­vel criar a aba ${COMPANY_SETTINGS_SHEET}; confira se a conta de serviÃ§o tem acesso de editor (HTTP ${response.status}).`);
+}
+
+export async function getCompanySettings(): Promise<CompanySettings> {
+  const token = await getAccessToken();
+  if (await findCompanySettingsSheet(token) == null) return DEFAULT_COMPANY_SETTINGS;
+  const spreadsheetId = requiredEnv("GOOGLE_SPREADSHEET_ID");
+  const range = encodeURIComponent(`'${COMPANY_SETTINGS_SHEET}'!A1:B2`);
+  const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${range}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) throw new Error(`NÃ£o foi possÃ­vel ler as configuraÃ§Ãµes compartilhadas (HTTP ${response.status}).`);
+  const body = await response.json() as { values?: unknown[][] };
+  const serialized = body.values?.[1]?.[1];
+  if (String(body.values?.[1]?.[0] ?? "") !== "app_config" || typeof serialized !== "string") return DEFAULT_COMPANY_SETTINGS;
+  try {
+    const parsed = JSON.parse(serialized) as Partial<CompanySettings>;
+    const calendar = parsed.calendar;
+    if (!calendar || !Array.isArray(calendar.workingWeekdays) || !Array.isArray(calendar.closures) || !Array.isArray(calendar.workingOverrides) || !Array.isArray(parsed.targets)) return DEFAULT_COMPANY_SETTINGS;
+    return {
+      calendar: {
+        workingWeekdays: calendar.workingWeekdays,
+        closures: calendar.closures,
+        workingOverrides: calendar.workingOverrides,
+      },
+      targets: parsed.targets,
+    };
+  } catch {
+    return DEFAULT_COMPANY_SETTINGS;
+  }
+}
+
+export async function saveCompanySettings(settings: CompanySettings): Promise<CompanySettings> {
+  const token = await getAccessToken();
+  await ensureCompanySettingsSheet(token);
+  const spreadsheetId = requiredEnv("GOOGLE_SPREADSHEET_ID");
+  const range = encodeURIComponent(`'${COMPANY_SETTINGS_SHEET}'!A1:B2`);
+  const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${range}`);
+  url.searchParams.set("valueInputOption", "RAW");
+  const response = await fetch(url, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ values: [["key", "value"], ["app_config", JSON.stringify(settings)]] }),
+  });
+  if (!response.ok) throw new Error(`NÃ£o foi possÃ­vel salvar as configuraÃ§Ãµes compartilhadas (HTTP ${response.status}).`);
+  return settings;
 }

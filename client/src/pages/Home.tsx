@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo } from "react";
-import Papa from "papaparse";
 import * as XLSX from "xlsx";
 import {
   TransacaoTratada,
@@ -39,6 +38,9 @@ import {
 } from "../lib/faturamento";
 import { MetricCards } from "../components/MetricCards";
 import { SidebarFilters, FiltrosState } from "../components/SidebarFilters";
+import { CompanyCalendarSettingsPanel } from "../components/CompanyCalendarSettings";
+import { DEFAULT_COMPANY_SETTINGS, type CompanySettings, type MonthlySalesTarget } from "@shared/companySettings";
+import { countCompanyWorkingDays, countElapsedWorkingDaysInMonth, countWorkingDaysInMonth, dateToLocalIso } from "../lib/businessCalendar";
 import { MapBrasil } from "../components/MapBrasil";
 import { MapMunicipios } from "../components/MapMunicipios";
 import { AIChatBox, type Message } from "../components/AIChatBox";
@@ -83,6 +85,7 @@ const CEMAG_BLUE = "#7DD3FC";
 const CEMAG_GREEN = "#22C55E";
 const CEMAG_RED = "#EF4444";
 const CEMAG_MUTED = "#64748B";
+const normalizarBuscaGeral = (value: string) => value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR").trim();
 
 const encontrarFormaVendaPadrao = (formas: string[]) => formas.find((forma) => {
   const chave = forma.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -253,6 +256,24 @@ const MetaCheckboxFilter: React.FC<{ label: string; values: string[]; selected: 
 
 export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { onLogout?: () => void; emailAutenticado?: string; isAdmin?: boolean }) {
   const trpcUtils = trpc.useUtils();
+  const companySettingsQuery = trpc.cemag.companySettings.useQuery(undefined, { staleTime: 30_000 });
+  const [companySettings, setCompanySettings] = useState<CompanySettings>(DEFAULT_COMPANY_SETTINGS);
+  const saveCompanySettingsMutation = trpc.cemag.saveCompanySettings.useMutation();
+  useEffect(() => { if (companySettingsQuery.data) setCompanySettings(companySettingsQuery.data); }, [companySettingsQuery.data]);
+  const persistCompanySettings = (next: CompanySettings) => {
+    setCompanySettings(next);
+    saveCompanySettingsMutation.mutate(next, {
+      onSuccess: (saved) => {
+        setCompanySettings(saved);
+        trpcUtils.cemag.companySettings.setData(undefined, saved);
+        setMetaStatus("Configurações da empresa salvas e compartilhadas.");
+      },
+      onError: (error) => {
+        setMetaStatus(`Não foi possível salvar as configurações. Confirme se a conta de serviço tem acesso de edição à planilha. ${error.message}`);
+        void companySettingsQuery.refetch();
+      },
+    });
+  };
   const [loading, setLoading] = useState<boolean>(true);
   const [erroCarregamento, setErroCarregamento] = useState<string | null>(null);
   const [baseOriginal, setBaseOriginal] = useState<any[]>([]);
@@ -313,6 +334,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
     tiposProduto: ["Carreta"],
     cores: [],
     buscaProduto: "",
+    buscaGeral: "",
   });
 
   // A base publicada no servidor é a fonte compartilhada para todas as contas.
@@ -530,6 +552,12 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
         if (!d.produto.toLowerCase().includes(termo)) return false;
       }
 
+      if (filtros.buscaGeral.trim()) {
+        const termo = normalizarBuscaGeral(filtros.buscaGeral);
+        const campos = [d.codigo_recurso, d.produto, d.descricao_generica, d.categoria_produto, d.familia, d.grupo_modelo, d.cliente, d.cliente_base, d.cidade, d.uf, d.regiao, d.representante, d.lista_preco_uf, d.tipo_venda, d.pedido, d.cor];
+        if (!campos.some((valor) => normalizarBuscaGeral(String(valor ?? "")).includes(termo))) return false;
+      }
+
       return true;
     });
   }, [dados, filtros]);
@@ -538,6 +566,11 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
   const dadosFiltradosSemPeriodo = useMemo(() => {
     if (!dados.length) return [];
     return dados.filter((d) => {
+      if (filtros.buscaGeral.trim()) {
+        const termo = normalizarBuscaGeral(filtros.buscaGeral);
+        const campos = [d.codigo_recurso, d.produto, d.descricao_generica, d.categoria_produto, d.familia, d.grupo_modelo, d.cliente, d.cliente_base, d.cidade, d.uf, d.regiao, d.representante, d.lista_preco_uf, d.tipo_venda, d.pedido, d.cor];
+        if (!campos.some((valor) => normalizarBuscaGeral(String(valor ?? "")).includes(termo))) return false;
+      }
       if (!filtros.considerarTodasFormas && (filtros.tiposVendaSelecionados.length === 0 || !filtros.tiposVendaSelecionados.includes(d.tipo_venda))) return false;
       if (filtros.familiasExcluidas.includes(d.familia)) return false;
       if (filtros.anos.length > 0 && !filtros.anos.includes(d.ano)) return false;
@@ -612,6 +645,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
         tiposProduto: [],
         cores: [],
         buscaProduto: "",
+        buscaGeral: "",
       });
     }
   };
@@ -757,15 +791,14 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
   const [exportModo, setExportModo] = useState<string>("prontas");
   const [exportTipo, setExportTipo] = useState<string>("Resumo mensal");
 
-  // Metas mensais: CSV histórico + meta manual do mês vigente
-  type MetaMensal = { ano: number; mes: number; meta: number; origem?: string };
+  // Metas de faturamento compartilhadas pela empresa.
+  type MetaMensal = MonthlySalesTarget & { origem?: string };
   const hoje = new Date();
-  const [metasImportadas, setMetasImportadas] = useState<MetaMensal[]>([]);
   const [metaManualAno, setMetaManualAno] = useState<number>(hoje.getFullYear());
   const [metaManualMes, setMetaManualMes] = useState<number>(hoje.getMonth() + 1);
   const [metaManualValor, setMetaManualValor] = useState<string>("");
-  const [metaManualSalva, setMetaManualSalva] = useState<MetaMensal | null>(null);
   const [metaStatus, setMetaStatus] = useState<string>("");
+  const metasConfiguradas: MetaMensal[] = companySettings.targets.map((meta) => ({ ...meta, origem: "Compartilhada" }));
   // Filtros exclusivos da análise de metas. Vazios significam toda a base.
   const [metaDataInicio, setMetaDataInicio] = useState<string>("");
   const [metaDataFim, setMetaDataFim] = useState<string>("");
@@ -776,62 +809,21 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
   const [metaRepresentantes, setMetaRepresentantes] = useState<string[]>([]);
   const [metaClientes, setMetaClientes] = useState<string[]>([]);
 
-  useEffect(() => {
-    const carregarMetas = async () => {
-      try {
-        const saved = localStorage.getItem("cemag_metas_mensais");
-        if (saved) setMetasImportadas(JSON.parse(saved));
-        const manual = localStorage.getItem("cemag_meta_manual_vigente");
-        if (manual) {
-          const parsed = JSON.parse(manual);
-          setMetaManualAno(parsed.ano); setMetaManualMes(parsed.mes); setMetaManualValor(String(parsed.meta)); setMetaManualSalva(parsed);
-        }
-      } catch { /* fallback para armazenamento local legado */ }
-    };
-    void carregarMetas();
-  }, []);
-
-  const normalizarMeta = (row: any): MetaMensal | null => {
-    const keys = Object.keys(row || {});
-    const get = (names: string[]) => { const key = keys.find((k) => names.includes(String(k).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim())); return key ? row[key] : undefined; };
-    const ano = Number(get(["ano", "year"]));
-    const mesRaw = get(["mes", "month"]);
-    const nomes: Record<string, number> = { janeiro:1, jan:1, fevereiro:2, fev:2, marco:3, mar:3, abril:4, abr:4, maio:5, mai:5, junho:6, jun:6, julho:7, jul:7, agosto:8, ago:8, setembro:9, set:9, outubro:10, out:10, novembro:11, nov:11, dezembro:12, dez:12 };
-    const mes = typeof mesRaw === "string" && isNaN(Number(mesRaw)) ? nomes[mesRaw.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim()] : Number(mesRaw);
-    const rawMeta = get(["meta", "meta_faturamento", "meta faturamento", "objetivo", "target"]);
-    if (!ano || !mes || mes < 1 || mes > 12 || rawMeta === undefined) return null;
-    const texto = String(rawMeta).replace(/R\$/g, "").replace(/\s/g, "");
-    const meta = typeof rawMeta === "number" ? rawMeta : (texto.includes(",") ? Number(texto.replace(/\./g, "").replace(",", ".")) : Number(texto));
-    return Number.isFinite(meta) && meta >= 0 ? { ano, mes, meta, origem: "CSV" } : null;
-  };
-
-  const handleUploadMetas = (file: File) => {
-    if (!isAdmin) { setMetaStatus("Somente a conta administradora pode atualizar as metas centrais."); return; }
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const text = String(e.target?.result || "");
-        const parsed = Papa.parse(text, { header: true, skipEmptyLines: true, delimiter: "" });
-        const rows = (parsed.data as any[]).map(normalizarMeta).filter(Boolean) as MetaMensal[];
-        const unicas = Array.from(new Map(rows.map((r) => [`${r.ano}-${r.mes}`, r])).values());
-        setMetasImportadas(unicas); localStorage.setItem("cemag_metas_mensais", JSON.stringify(unicas));
-        setMetaStatus(`${unicas.length} meta(s) importada(s) e salva(s) neste navegador.`);
-      } catch (err: any) { setMetaStatus(`Erro ao ler metas: ${err.message || "arquivo inválido"}`); }
-    };
-    reader.readAsText(file);
-  };
-
   const salvarMetaManual = () => {
     if (!isAdmin) { setMetaStatus("Somente a conta administradora pode atualizar a meta central."); return; }
     const valor = Number(String(metaManualValor).replace(/\./g, "").replace(",", "."));
     if (!valor || valor < 0 || !metaManualAno || !metaManualMes) { setMetaStatus("Informe ano, mês e uma meta válida."); return; }
-    const meta: MetaMensal = { ano: metaManualAno, mes: metaManualMes, meta: valor, origem: "Manual — mês vigente" };
-    setMetaManualSalva(meta); localStorage.setItem("cemag_meta_manual_vigente", JSON.stringify(meta)); setMetaStatus("Meta manual salva neste navegador.");
+    const targets = [...companySettings.targets];
+    const index = targets.findIndex((item) => item.ano === metaManualAno && item.mes === metaManualMes);
+    const target = { ano: metaManualAno, mes: metaManualMes, meta: valor };
+    if (index >= 0) targets[index] = target; else targets.push(target);
+    persistCompanySettings({ ...companySettings, targets: targets.sort((a, b) => a.ano - b.ano || a.mes - b.mes) });
+    setMetaStatus(`Meta de ${String(metaManualMes).padStart(2, "0")}/${metaManualAno} enviada para todos.`);
   };
 
   const limparMetas = () => {
     if (!isAdmin) { setMetaStatus("Somente a conta administradora pode limpar as metas centrais."); return; }
-    setMetasImportadas([]); setMetaManualSalva(null); setMetaManualValor(""); localStorage.removeItem("cemag_metas_mensais"); localStorage.removeItem("cemag_meta_manual_vigente"); setMetaStatus("Metas removidas deste navegador.");
+    persistCompanySettings({ ...companySettings, targets: [] }); setMetaManualValor(""); setMetaStatus("Metas compartilhadas removidas.");
   };
 
   // --------------------------------------------------------------------------
@@ -1066,7 +1058,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
   const atingimentoMensal = useMemo(() => {
     const mapa = new Map<string, any>();
     for (const row of dadosMensaisBase) mapa.set(`${row.ano}-${row.mes_num}`, { ...row, realizado: row.faturamento });
-    const metas = [...metasImportadas, ...(metaManualSalva ? [metaManualSalva] : [])];
+    const metas = metasConfiguradas;
     for (const meta of metas) {
       const key = `${meta.ano}-${meta.mes}`;
       const row = mapa.get(key) || { ano: meta.ano, mes_num: meta.mes, mes: MESES[meta.mes], ano_mes: `${meta.ano}-${String(meta.mes).padStart(2, "0")}`, realizado: 0 };
@@ -1074,7 +1066,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
       mapa.set(key, row);
     }
     return Array.from(mapa.values()).filter((row) => row.meta !== undefined).sort((a, b) => `${a.ano}-${a.mes_num}`.localeCompare(`${b.ano}-${b.mes_num}`));
-  }, [dadosMensaisBase, metasImportadas, metaManualSalva]);
+  }, [dadosMensaisBase, companySettings.targets]);
 
   // Mapa de UF para componente MapBrasil
   const dadosPorUf = useMemo(() => {
@@ -1139,7 +1131,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
     }
     return Array.from(porMes.values()).sort((a, b) => a.ano_mes.localeCompare(b.ano_mes));
   }, [abrangenciaFatores, dadosPrevisao, fatoresExternosQuery.data?.indicadores_agro.credito_rural_mensal, fatoresExternosQuery.data?.localidade, fatoresExternosQuery.data?.meses, fatoresExternosQuery.data?.mercado_maquinas_anfavea.series, localidadesFatoresSelecionadas]);
-  const opcoesModeloPrevisao = useMemo(() => ({ incluirMesVigente: incluirMesVigentePrevisao, modelo: modeloPrevisaoSelecionado, fatoresExternos: fatoresMensaisPrevisao }), [incluirMesVigentePrevisao, modeloPrevisaoSelecionado, fatoresMensaisPrevisao]);
+  const opcoesModeloPrevisao = useMemo(() => ({ incluirMesVigente: incluirMesVigentePrevisao, modelo: modeloPrevisaoSelecionado, fatoresExternos: fatoresMensaisPrevisao, calendario: companySettings.calendar }), [incluirMesVigentePrevisao, modeloPrevisaoSelecionado, fatoresMensaisPrevisao, companySettings.calendar]);
   const previsaoMensal = useMemo(() => gerarPrevisaoMensal(dadosPrevisao, horizontePrevisao, metricaPrevisao, opcoesModeloPrevisao), [dadosPrevisao, horizontePrevisao, metricaPrevisao, opcoesModeloPrevisao]);
   const validacaoPrevisao = useMemo(() => validarPrevisaoMensal(dadosPrevisao, metricaPrevisao, opcoesModeloPrevisao), [dadosPrevisao, metricaPrevisao, opcoesModeloPrevisao]);
   const comparacaoModelosPrevisao = useMemo(() => [
@@ -1350,14 +1342,14 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
     };
     const atual = soma(registrosAtual);
     const anterior = soma(registrosAnterior);
-    const metaEncontrada = [...metasImportadas, ...(metaManualSalva ? [metaManualSalva] : [])].find((item) => item.ano === anoAtual && item.mes === mesAtualNumero);
-    const diasRegistrados = registrosAtual.reduce((maior, item) => Math.max(maior, item.dia_mes || 0), 0);
-    const diasNoMes = mesAtual ? new Date(anoAtual, mesAtualNumero, 0).getDate() : 0;
+    const metaEncontrada = metasConfiguradas.find((item) => item.ano === anoAtual && item.mes === mesAtualNumero);
+    const diasRegistrados = countElapsedWorkingDaysInMonth(anoAtual, mesAtualNumero, hoje, companySettings.calendar);
+    const diasNoMes = mesAtual ? countWorkingDaysInMonth(anoAtual, mesAtualNumero, companySettings.calendar) : 0;
     const estaNoMesVigente = anoAtual === hoje.getFullYear() && mesAtualNumero === hoje.getMonth() + 1;
     const projecao = estaNoMesVigente && diasRegistrados > 0 ? (atual.faturamento / diasRegistrados) * diasNoMes : atual.faturamento;
     const variacao = anterior.faturamento ? ((atual.faturamento - anterior.faturamento) / Math.abs(anterior.faturamento)) * 100 : null;
     const atingimento = metaEncontrada && metaEncontrada.meta > 0 ? atual.faturamento / metaEncontrada.meta : null;
-    const diasRestantes = estaNoMesVigente ? Math.max(0, diasNoMes - hoje.getDate()) : 0;
+    const diasRestantes = estaNoMesVigente ? Math.max(0, diasNoMes - diasRegistrados) : 0;
     const necessarioDia = metaEncontrada && diasRestantes > 0 ? Math.max(0, metaEncontrada.meta - atual.faturamento) / diasRestantes : 0;
     const top = (campo: keyof TransacaoTratada) => {
       const mapa = new Map<string, number>();
@@ -1365,7 +1357,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
       return Array.from(mapa.entries()).sort((a, b) => b[1] - a[1])[0] || ["—", 0] as [string, number];
     };
     return { mesAtual, atual, anterior, meta: metaEncontrada?.meta || 0, projecao, variacao, atingimento, necessarioDia, estaNoMesVigente, diasRestantes, topCliente: top("cliente"), topProduto: top("produto"), topRegiao: top("regiao") };
-  }, [dadosFiltrados, metasImportadas, metaManualSalva, hoje]);
+  }, [dadosFiltrados, companySettings.targets, companySettings.calendar, hoje]);
 
   const linhasRelatorio = useMemo(() => {
     const inicio = relatorioDataInicio ? new Date(`${relatorioDataInicio}T00:00:00`).getTime() : -Infinity;
@@ -1498,6 +1490,12 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
             </div>
           </div>
 
+          <label className="no-print relative hidden min-w-0 flex-1 md:block md:max-w-xl" aria-label="Busca geral na base">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+            <input value={filtros.buscaGeral} onChange={(event) => { const value = event.target.value; setFiltros((current) => { const periodoPadrao = obterPeriodoMesAtual(); const abrirHistorico = Boolean(value.trim()) && !current.buscaGeral.trim() && current.dataInicio === periodoPadrao.dataInicio && current.dataFim === periodoPadrao.dataFim; return { ...current, ...(abrirHistorico ? { dataInicio: "", dataFim: "" } : {}), buscaGeral: value }; }); }} placeholder="Buscar carreta, código, cliente, cidade ou pedido…" className="w-full rounded-lg border border-slate-700 bg-slate-950/70 py-2.5 pl-9 pr-9 text-xs text-white outline-none placeholder:text-slate-500 focus:border-orange-500" />
+            {filtros.buscaGeral && <button type="button" onClick={() => setFiltros((current) => ({ ...current, buscaGeral: "" }))} className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-800" aria-label="Limpar busca"><X className="h-3.5 w-3.5" /></button>}
+          </label>
+
           <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2">
             {emailAutenticado && <span className="hidden xl:inline max-w-[220px] truncate text-[11px] text-slate-400" title={emailAutenticado}>{emailAutenticado}</span>}
             <button type="button" onClick={() => setSidebarOculta(false)} className="no-print flex min-h-10 items-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 sm:px-3 py-2 rounded-lg border border-slate-700 transition-colors shadow-sm" aria-expanded={!sidebarOculta} aria-controls="cemag-filter-drawer">
@@ -1518,6 +1516,11 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
             </details>
           </div>
         </div>
+        <label className="no-print relative mx-auto mt-2 block w-full max-w-[1700px] px-3 md:hidden" aria-label="Busca geral na base">
+          <Search className="pointer-events-none absolute left-6 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+          <input value={filtros.buscaGeral} onChange={(event) => { const value = event.target.value; setFiltros((current) => { const periodoPadrao = obterPeriodoMesAtual(); const abrirHistorico = Boolean(value.trim()) && !current.buscaGeral.trim() && current.dataInicio === periodoPadrao.dataInicio && current.dataFim === periodoPadrao.dataFim; return { ...current, ...(abrirHistorico ? { dataInicio: "", dataFim: "" } : {}), buscaGeral: value }; }); }} placeholder="Buscar carreta, código, cliente ou cidade…" className="w-full rounded-lg border border-slate-700 bg-slate-950/70 py-2.5 pl-9 pr-9 text-xs text-white outline-none placeholder:text-slate-500 focus:border-orange-500" />
+          {filtros.buscaGeral && <button type="button" onClick={() => setFiltros((current) => ({ ...current, buscaGeral: "" }))} className="absolute right-5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-800" aria-label="Limpar busca"><X className="h-3.5 w-3.5" /></button>}
+        </label>
 
       </header>
 
@@ -1572,6 +1575,35 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
             />
           )}
           </section>
+
+          {filtros.buscaGeral.trim() && <section className="mb-5 rounded-xl border border-orange-500/30 bg-slate-900/80 p-4" aria-live="polite">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div><h3 className="text-sm font-bold text-white">Resultado da busca: “{filtros.buscaGeral}”</h3><p className="mt-1 text-xs text-slate-400">{dadosFiltrados.length.toLocaleString("pt-BR")} registro(s), respeitando também os demais filtros ativos.</p></div>
+              <button type="button" onClick={() => setFiltros((current) => ({ ...current, buscaGeral: "" }))} className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800">Limpar busca</button>
+            </div>
+            {dadosFiltrados.length > 0 && <>
+              {(() => {
+                const faturamento = dadosFiltrados.reduce((sum, row) => sum + row.faturamento, 0);
+                const quantidade = dadosFiltrados.reduce((sum, row) => sum + row.quantidade, 0);
+                const pedidos = new Set(dadosFiltrados.map((row) => row.pedido).filter(Boolean)).size;
+                const datas = [...new Set(dadosFiltrados.map((row) => dateToLocalIso(row.data_emissao)))].sort();
+                const dataMaisRecente = datas.at(-1) ? new Date(`${datas.at(-1)}T12:00:00`).toLocaleDateString("pt-BR") : "—";
+                const ranking = (field: "cliente" | "cidade") => {
+                  const totals = new Map<string, number>();
+                  for (const row of dadosFiltrados) { const key = String(row[field] || "Não informado"); totals.set(key, (totals.get(key) || 0) + row.faturamento); }
+                  return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+                };
+                const topCustomers = ranking("cliente");
+                const topCities = ranking("cidade");
+                const card = (label: string, value: React.ReactNode) => <div key={label} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3"><div className="text-[10px] uppercase text-slate-500">{label}</div><div className="mt-1 text-sm font-bold text-white">{value}</div></div>;
+                return <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-4">{card("Faturamento", formatarMoeda(faturamento))}{card("Quantidade", formatarInteiro(quantidade))}{card("Pedidos/notas", formatarInteiro(pedidos))}{card("Dias com saída · última movimentação", `${datas.length} · ${dataMaisRecente}`)}
+                  <div className="col-span-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3 md:col-span-2"><div className="mb-2 text-[10px] uppercase text-slate-500">Maiores clientes por faturamento</div>{topCustomers.map(([name, value]) => <div key={name} className="flex justify-between gap-3 py-0.5 text-xs text-slate-300"><span className="truncate">{name}</span><strong className="shrink-0 text-white">{formatarMoeda(value)}</strong></div>)}</div>
+                  <div className="col-span-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3 md:col-span-2"><div className="mb-2 text-[10px] uppercase text-slate-500">Cidades com maior faturamento</div>{topCities.map(([name, value]) => <div key={name} className="flex justify-between gap-3 py-0.5 text-xs text-slate-300"><span className="truncate">{name}</span><strong className="shrink-0 text-white">{formatarMoeda(value)}</strong></div>)}</div>
+                </div>;
+              })()}
+              <div className="mt-3"><DataTable exportName="busca_geral_detalhes" rows={dadosFiltrados.map((row) => ({ data_movimentacao: row.data_str || dateToLocalIso(row.data_emissao), codigo_recurso: row.codigo_recurso || "", carreta_produto: row.produto, descricao: row.descricao_generica, familia: row.familia, cliente: row.cliente, cidade: row.cidade, uf: row.uf, pedido_nota: row.pedido, quantidade: row.quantidade, faturamento: row.faturamento, preco_unitario: row.quantidade ? row.faturamento / row.quantidade : 0, representante: row.representante }))} columns={["data_movimentacao","codigo_recurso","carreta_produto","descricao","familia","cliente","cidade","uf","pedido_nota","quantidade","faturamento","preco_unitario","representante"]} /></div>
+            </>}
+          </section>}
 
           {dadosFiltrados.length === 0 ? (
             <div className="bg-amber-950/30 border border-amber-800/60 rounded-xl p-8 text-center my-6">
@@ -1634,7 +1666,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
                       <div className="rounded-lg border border-slate-700/60 bg-slate-900/70 p-3"><span className="text-[10px] uppercase tracking-wide text-slate-400">Meta</span><strong className="mt-1 block text-base text-white">{painelAgora.meta ? formatarPercentual(painelAgora.atingimento || 0) : "—"}</strong><span className="text-[10px] text-slate-400">{painelAgora.meta ? `${formatarMoeda(painelAgora.meta)} definida` : "cadastre uma meta"}</span></div>
                       <div className="rounded-lg border border-slate-700/60 bg-slate-900/70 p-3"><span className="text-[10px] uppercase tracking-wide text-slate-400">Projeção</span><strong className="mt-1 block text-base text-white">{formatarMoeda(painelAgora.projecao)}</strong><span className="text-[10px] text-slate-400">fechamento estimado</span></div>
                       <div className="rounded-lg border border-slate-700/60 bg-slate-900/70 p-3"><span className="text-[10px] uppercase tracking-wide text-slate-400">Falta para meta</span><strong className="mt-1 block text-base text-white">{painelAgora.meta ? formatarMoeda(Math.max(0, painelAgora.meta - painelAgora.atual.faturamento)) : "—"}</strong><span className="text-[10px] text-slate-400">valor restante</span></div>
-                      <div className="rounded-lg border border-slate-700/60 bg-slate-900/70 p-3"><span className="text-[10px] uppercase tracking-wide text-slate-400">Ritmo diário</span><strong className="mt-1 block text-base text-white">{painelAgora.necessarioDia ? formatarMoeda(painelAgora.necessarioDia) : "—"}</strong><span className="text-[10px] text-slate-400">{painelAgora.diasRestantes ? `${painelAgora.diasRestantes} dias restantes` : "período fechado"}</span></div>
+                      <div className="rounded-lg border border-slate-700/60 bg-slate-900/70 p-3"><span className="text-[10px] uppercase tracking-wide text-slate-400">Ritmo necessário por dia útil</span><strong className="mt-1 block text-base text-white">{painelAgora.necessarioDia ? formatarMoeda(painelAgora.necessarioDia) : "—"}</strong><span className="text-[10px] text-slate-400">{painelAgora.diasRestantes ? `${painelAgora.diasRestantes} dias úteis restantes` : "período fechado"}</span></div>
                     </div>
                     <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-3">
                       <div className="rounded-lg border border-slate-700/50 bg-slate-900/40 px-3 py-2 text-xs"><span className="text-slate-400">Cliente líder: </span><strong className="text-orange-300">{painelAgora.topCliente[0]}</strong><span className="ml-1 text-slate-400">{formatarMoeda(painelAgora.topCliente[1])}</span></div>
@@ -1788,20 +1820,19 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
                     <h2 className="text-lg font-bold text-white flex items-center gap-2">🎯 Metas mensais de faturamento</h2>
                     <p className="text-xs text-slate-400 mt-1">Importe metas históricas por CSV e informe manualmente a meta do mês vigente. A meta manual tem prioridade para o mesmo mês.</p>
                   </div>
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl space-y-3">
-                      <h3 className="text-sm font-bold text-orange-400">Importar metas históricas por CSV</h3>
-                      <p className="text-xs text-slate-400">Colunas aceitas: <code className="text-slate-200">mes;ano;meta</code>. Também aceita vírgula, nome do mês e valores no formato brasileiro.</p>
-                      {isAdmin ? <input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files?.[0] && handleUploadMetas(e.target.files[0])} className="block w-full text-xs text-slate-300 file:mr-3 file:rounded file:border-0 file:bg-orange-600 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-white hover:file:bg-orange-500" /> : <div className="rounded border border-slate-700 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-400">Modo consulta: as metas são carregadas da versão central publicada pela administradora.</div>}
-                      <button onClick={() => exportarTabelaCsv([{ mes: 1, ano: hoje.getFullYear(), meta: 1000000 }], "modelo_metas_mensais.csv")} className="text-xs text-sky-400 hover:text-sky-300">Baixar modelo CSV</button>
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.3fr]">
+                    <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-5">
+                      <h3 className="text-sm font-bold text-green-400">Cadastrar meta mensal</h3>
+                      <p className="text-xs text-slate-400">A meta é salva no site e compartilhada com a equipe. Salvar o mesmo mês atualiza o valor existente.</p>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3"><label className="text-xs text-slate-400">Ano<input disabled={!isAdmin} type="number" min="2000" max="2100" value={metaManualAno} onChange={(e) => setMetaManualAno(Number(e.target.value))} className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-2 text-white disabled:opacity-60" /></label><label className="text-xs text-slate-400">Mês<select disabled={!isAdmin} value={metaManualMes} onChange={(e) => setMetaManualMes(Number(e.target.value))} className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-2 text-white disabled:opacity-60">{Array.from({ length: 12 }, (_, index) => index + 1).map((month) => <option key={month} value={month}>{MESES[month]}</option>)}</select></label><label className="text-xs text-slate-400">Meta (R$)<input disabled={!isAdmin} type="text" inputMode="decimal" placeholder="1.500.000,00" value={metaManualValor} onChange={(e) => setMetaManualValor(e.target.value)} className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-2 text-white disabled:opacity-60" /></label></div>
+                      <div className="flex flex-wrap gap-2"><button disabled={!isAdmin || saveCompanySettingsMutation.isPending} onClick={salvarMetaManual} className="rounded bg-green-600 px-3 py-2 text-xs font-bold text-white hover:bg-green-500 disabled:opacity-50">Salvar meta compartilhada</button><button disabled={!isAdmin || saveCompanySettingsMutation.isPending || companySettings.targets.length === 0} onClick={limparMetas} className="rounded bg-slate-800 px-3 py-2 text-xs text-slate-300 hover:bg-slate-700 disabled:opacity-50">Remover todas</button></div>
+                      {!isAdmin && <p className="text-[11px] text-slate-500">Somente pcp1@cemag.com.br pode editar metas.</p>}
+                      {companySettings.targets.length > 0 && <div className="max-h-48 space-y-1 overflow-y-auto border-t border-slate-800 pt-3">{companySettings.targets.map((target) => <div key={`${target.ano}-${target.mes}`} className="flex items-center justify-between gap-2 text-xs"><span className="text-slate-300">{MESES[target.mes]} {target.ano}</span><strong className="text-white">{formatarMoeda(target.meta)}</strong>{isAdmin && <button type="button" disabled={saveCompanySettingsMutation.isPending} onClick={() => persistCompanySettings({ ...companySettings, targets: companySettings.targets.filter((item) => item.ano !== target.ano || item.mes !== target.mes) })} className="text-orange-300 hover:text-orange-200">Excluir</button>}</div>)}</div>}
                     </div>
-                    <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl space-y-3">
-                      <h3 className="text-sm font-bold text-green-400">Meta manual do mês vigente</h3>
-                      <p className="text-xs text-slate-400">{isAdmin ? "Atualize a meta do mês atual. A alteração será publicada para todos os usuários." : "A meta manual é exibida a partir da versão central publicada pela administradora."}</p>
-                      <div className="grid grid-cols-3 gap-2"><label className="text-xs text-slate-400">Ano<input disabled={!isAdmin} type="number" value={metaManualAno} onChange={(e) => setMetaManualAno(Number(e.target.value))} className="mt-1 w-full rounded bg-slate-800 border border-slate-700 px-2 py-2 text-white disabled:cursor-not-allowed disabled:opacity-60" /></label><label className="text-xs text-slate-400">Mês<input disabled={!isAdmin} type="number" min="1" max="12" value={metaManualMes} onChange={(e) => setMetaManualMes(Number(e.target.value))} className="mt-1 w-full rounded bg-slate-800 border border-slate-700 px-2 py-2 text-white disabled:cursor-not-allowed disabled:opacity-60" /></label><label className="text-xs text-slate-400">Meta (R$)<input disabled={!isAdmin} type="text" placeholder="1.500.000,00" value={metaManualValor} onChange={(e) => setMetaManualValor(e.target.value)} className="mt-1 w-full rounded bg-slate-800 border border-slate-700 px-2 py-2 text-white disabled:cursor-not-allowed disabled:opacity-60" /></label></div>
-                      <div className="flex gap-2"><button disabled={!isAdmin} onClick={salvarMetaManual} className="rounded bg-green-600 hover:bg-green-500 px-3 py-2 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">Salvar meta vigente</button><button disabled={!isAdmin} onClick={limparMetas} className="rounded bg-slate-800 hover:bg-slate-700 px-3 py-2 text-xs text-slate-300 disabled:cursor-not-allowed disabled:opacity-50">Limpar metas</button></div>
-                    </div>
+                    <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-5"><h3 className="text-sm font-bold text-orange-300">Dias úteis e paralisações</h3><p className="text-xs text-slate-400">O calendário é da empresa e alimenta as médias e as projeções.</p><CompanyCalendarSettingsPanel settings={companySettings.calendar} canEdit={isAdmin} saving={saveCompanySettingsMutation.isPending} onChange={(calendar) => persistCompanySettings({ ...companySettings, calendar })} /></div>
                   </div>
+                  {companySettingsQuery.isLoading && <div className="rounded-lg border border-slate-700 bg-slate-950/50 px-3 py-2 text-xs text-slate-300">Carregando metas e calendário compartilhados…</div>}
+                  {companySettingsQuery.error && <div role="alert" className="rounded-lg border border-amber-700/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">Não consegui carregar as configurações compartilhadas. Confira os acessos da conta Google de serviço e recarregue a página. {companySettingsQuery.error.message}</div>}
                   {metaStatus && <div className="rounded-lg border border-sky-800/60 bg-sky-950/30 px-3 py-2 text-xs text-sky-200">{metaStatus}</div>}
                   <div className="rounded-xl border border-sky-900/70 bg-sky-950/20 p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="text-sm font-bold text-sky-200">Filtros exclusivos da análise de metas</h3><p className="text-[11px] text-slate-400">Por padrão, considera todo o faturamento da base e ignora os filtros laterais.</p></div><button type="button" onClick={() => { setMetaDataInicio(""); setMetaDataFim(""); setMetaTiposProduto([]); setMetaTiposVenda([]); setMetaRegioes([]); setMetaUfs([]); setMetaRepresentantes([]); setMetaClientes([]); }} className="rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700">Usar toda a base</button></div>
@@ -1816,8 +1847,8 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
                     <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><div><h4 className="text-xs font-bold text-amber-200">Formas de venda encontradas no período da meta</h4><p className="text-[10px] text-slate-500">Use esta lista para identificar o que está sendo considerado. Os botões removem a forma dos filtros gerais ou desta aba.</p></div><span className="text-[10px] text-slate-500">{formasVendaPeriodoMeta.length} forma(s)</span></div><div className="flex flex-wrap gap-2 mt-2">{formasVendaPeriodoMeta.map(([tipo, quantidade]) => <span key={tipo} className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] text-slate-300"><span>{tipo} ({quantidade})</span><button type="button" title="Desmarcar nos filtros gerais" onClick={() => setFiltros((prev) => ({ ...prev, tiposVendaSelecionados: prev.tiposVendaSelecionados.filter((v) => v !== tipo) }))} className="text-red-300 hover:text-red-200">× geral</button><button type="button" title="Desmarcar nas metas" onClick={() => setMetaTiposVenda((prev) => prev.filter((v) => v !== tipo))} className="text-sky-300 hover:text-sky-200">× meta</button></span>)}</div></div>
                     <p className="text-[11px] text-slate-500">Registros considerados nesta análise: {dadosMetas.length.toLocaleString("pt-BR")} de {dados.length.toLocaleString("pt-BR")}.</p>
                   </div>
-                  {(() => { const vigente = atingimentoMensal.find((r) => r.ano === hoje.getFullYear() && r.mes_num === hoje.getMonth() + 1); const realizadoAtual = dadosMetas.filter((d) => d.ano === hoje.getFullYear() && d.mes_num === hoje.getMonth() + 1).reduce((s, d) => s + d.faturamento, 0); const diasNoMes = new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0).getDate(); const projecao = realizadoAtual / Math.max(hoje.getDate(), 1) * diasNoMes; return <div className="grid grid-cols-2 md:grid-cols-4 gap-3"><div className="bg-slate-900 border border-slate-800 p-3 rounded-lg"><span className="text-xs text-slate-400">Meta vigente</span><div className="text-xl font-bold text-orange-400">{formatarMoeda(vigente?.meta || 0)}</div></div><div className="bg-slate-900 border border-slate-800 p-3 rounded-lg"><span className="text-xs text-slate-400">Realizado no mês</span><div className="text-xl font-bold text-white">{formatarMoeda(realizadoAtual)}</div></div><div className="bg-slate-900 border border-slate-800 p-3 rounded-lg"><span className="text-xs text-slate-400">Atingimento atual</span><div className={`text-xl font-bold ${(vigente?.meta && realizadoAtual / vigente.meta >= 1) ? "text-green-400" : "text-amber-400"}`}>{vigente?.meta ? formatarPercentual(realizadoAtual / vigente.meta) : "Sem meta"}</div></div><div className="bg-slate-900 border border-slate-800 p-3 rounded-lg"><span className="text-xs text-slate-400">Projeção do mês</span><div className="text-xl font-bold text-sky-400">{formatarMoeda(projecao)}</div></div></div>; })()}
-                  <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4"><h3 className="text-sm font-bold text-white mb-3">Atingimento por mês</h3>{atingimentoMensal.length ? <DataTable exportName="atingimento_mensal" rows={atingimentoMensal.map((r) => ({ ...r, status_meta: r.atingimento >= 1 ? "Atingida" : r.ano === hoje.getFullYear() && r.mes_num === hoje.getMonth() + 1 ? "Em andamento" : "Não atingida" }))} columns={["ano_mes","realizado","meta","atingimento","diferenca_meta","status_meta","origem_meta"]} /> : <div className="rounded-lg border border-dashed border-slate-700 p-8 text-center text-sm text-slate-400">Nenhuma meta cadastrada. Importe um CSV ou salve a meta do mês vigente.</div>}</div>
+                  {(() => { const vigente = atingimentoMensal.find((r) => r.ano === hoje.getFullYear() && r.mes_num === hoje.getMonth() + 1); const realizadoAtual = dadosMetas.filter((d) => d.ano === hoje.getFullYear() && d.mes_num === hoje.getMonth() + 1).reduce((s, d) => s + d.faturamento, 0); const diasUteisNoMes = countWorkingDaysInMonth(hoje.getFullYear(), hoje.getMonth() + 1, companySettings.calendar); const diasUteisDecorridos = countElapsedWorkingDaysInMonth(hoje.getFullYear(), hoje.getMonth() + 1, hoje, companySettings.calendar); const projecao = diasUteisDecorridos ? realizadoAtual / diasUteisDecorridos * diasUteisNoMes : realizadoAtual; return <div className="grid grid-cols-2 gap-3 md:grid-cols-5"><div className="rounded-lg border border-slate-800 bg-slate-900 p-3"><span className="text-xs text-slate-400">Meta vigente</span><div className="text-xl font-bold text-orange-400">{formatarMoeda(vigente?.meta || 0)}</div></div><div className="rounded-lg border border-slate-800 bg-slate-900 p-3"><span className="text-xs text-slate-400">Realizado no mês</span><div className="text-xl font-bold text-white">{formatarMoeda(realizadoAtual)}</div></div><div className="rounded-lg border border-slate-800 bg-slate-900 p-3"><span className="text-xs text-slate-400">Atingimento atual</span><div className={`text-xl font-bold ${(vigente?.meta && realizadoAtual / vigente.meta >= 1) ? "text-green-400" : "text-amber-400"}`}>{vigente?.meta ? formatarPercentual(realizadoAtual / vigente.meta) : "Sem meta"}</div></div><div className="rounded-lg border border-slate-800 bg-slate-900 p-3"><span className="text-xs text-slate-400">Projeção por dia útil</span><div className="text-xl font-bold text-sky-400">{formatarMoeda(projecao)}</div></div><div className="rounded-lg border border-slate-800 bg-slate-900 p-3"><span className="text-xs text-slate-400">Dias úteis</span><div className="text-xl font-bold text-white">{diasUteisDecorridos} / {diasUteisNoMes}</div></div></div>; })()}
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4"><h3 className="mb-3 text-sm font-bold text-white">Atingimento por mês</h3>{atingimentoMensal.length ? <DataTable exportName="atingimento_mensal" rows={atingimentoMensal.map((r) => ({ ...r, status_meta: r.atingimento >= 1 ? "Atingida" : r.ano === hoje.getFullYear() && r.mes_num === hoje.getMonth() + 1 ? "Em andamento" : "Não atingida" }))} columns={["ano_mes","realizado","meta","atingimento","diferenca_meta","status_meta","origem_meta"]} /> : <div className="rounded-lg border border-dashed border-slate-700 p-8 text-center text-sm text-slate-400">Nenhuma meta cadastrada. Use o formulário acima para incluir o primeiro mês.</div>}</div>
                   {(() => {
                     const tiposMix = ["Carreta", "Peça", "Conjunto", "Sucata", "Itens comprados", "Outros"];
                     const coresMix: Record<string, string> = { Carreta: "#F97316", Peça: "#38BDF8", Conjunto: "#A78BFA", Sucata: "#94A3B8", "Itens comprados": "#22C55E", Outros: "#F43F5E" };
@@ -2604,7 +2635,7 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
                   )}
 
                   {subInteligencia === "calendario" && (
-                    <div className="space-y-4 bg-slate-900/60 p-5 rounded-xl border border-slate-800"><h3 className="text-base font-bold text-white">Calendário & ritmo</h3><p className="text-xs text-slate-400">Resumo diário, dias úteis, média diária e melhores dias do período.</p>{(() => { const diario=resumoDiarioInteligencia(dadosFiltrados); const media=diario.length?diario.reduce((s,x)=>s+x.faturamento,0)/diario.length:0; const melhor=[...diario].sort((a,b)=>b.faturamento-a.faturamento)[0]; return <><div className="grid grid-cols-2 md:grid-cols-4 gap-3"><div className="bg-slate-900 border border-slate-800 p-3 rounded-lg"><span className="text-xs text-slate-400">Faturamento médio/dia</span><div className="text-xl font-bold text-orange-400">{formatarMoeda(media)}</div></div><div className="bg-slate-900 border border-slate-800 p-3 rounded-lg"><span className="text-xs text-slate-400">Dias com movimento</span><div className="text-xl font-bold text-sky-400">{diario.length}</div></div><div className="bg-slate-900 border border-slate-800 p-3 rounded-lg"><span className="text-xs text-slate-400">Melhor dia</span><div className="text-xl font-bold text-green-400">{melhor?.data || '-'}</div></div><div className="bg-slate-900 border border-slate-800 p-3 rounded-lg"><span className="text-xs text-slate-400">Faturamento do melhor dia</span><div className="text-xl font-bold text-green-400">{formatarMoeda(melhor?.faturamento || 0)}</div></div></div><DataTable rows={diario} columns={["data","dia_semana","faturamento","quantidade","pedidos","clientes"]} /></>; })()}</div>
+                    <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5"><h3 className="text-base font-bold text-white">Calendário e ritmo</h3><p className="text-xs text-slate-400">A média é calculada por dia útil no intervalo selecionado.</p>{(() => { const diario=resumoDiarioInteligencia(dadosFiltrados); const datas=dadosFiltrados.map((item)=>item.data_emissao).filter((date)=>date instanceof Date && Number.isFinite(date.getTime())).sort((a,b)=>a.getTime()-b.getTime()); const inicio=filtros.dataInicio?new Date(`${filtros.dataInicio}T12:00:00`):(datas[0]||hoje); const fim=filtros.dataFim?new Date(`${filtros.dataFim}T12:00:00`):(datas.at(-1)||hoje); const diasUteis=countCompanyWorkingDays(inicio,fim,companySettings.calendar); const media=diasUteis?diario.reduce((sum,item)=>sum+item.faturamento,0)/diasUteis:0; const melhor=[...diario].sort((a,b)=>b.faturamento-a.faturamento)[0]; return <><div className="grid grid-cols-2 gap-3 md:grid-cols-5"><div className="rounded-lg border border-slate-800 bg-slate-900 p-3"><span className="text-xs text-slate-400">Média por dia útil</span><div className="text-xl font-bold text-orange-400">{formatarMoeda(media)}</div></div><div className="rounded-lg border border-slate-800 bg-slate-900 p-3"><span className="text-xs text-slate-400">Dias úteis no período</span><div className="text-xl font-bold text-white">{diasUteis}</div></div><div className="rounded-lg border border-slate-800 bg-slate-900 p-3"><span className="text-xs text-slate-400">Dias com movimento</span><div className="text-xl font-bold text-sky-400">{diario.length}</div></div><div className="rounded-lg border border-slate-800 bg-slate-900 p-3"><span className="text-xs text-slate-400">Melhor dia</span><div className="text-xl font-bold text-green-400">{melhor?.data || "-"}</div></div><div className="rounded-lg border border-slate-800 bg-slate-900 p-3"><span className="text-xs text-slate-400">Faturamento do melhor dia</span><div className="text-xl font-bold text-green-400">{formatarMoeda(melhor?.faturamento || 0)}</div></div></div><DataTable rows={diario} columns={["data","dia_semana","faturamento","quantidade","pedidos","clientes"]} /></>; })()}</div>
                   )}
 
                   {subInteligencia === "rep_alertas" && (
@@ -2894,8 +2925,8 @@ export default function Home({ onLogout, emailAutenticado, isAdmin = false }: { 
                     </div>
                   </details>
                   {abaModeloPrevisao === "comparacao" ? <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80 p-5">
-                    <div className="mb-4"><h3 className="text-base font-bold text-white">Qual modelo teve menor erro?</h3><p className="mt-1 text-sm text-slate-400">Os modelos são avaliados nos mesmos meses passados. WAPE menor significa menor erro relativo total; MAE mostra o erro médio na unidade selecionada.</p></div>
-                    <div className="overflow-x-auto"><table className="w-full min-w-[520px] text-left text-sm"><thead className="text-xs uppercase text-slate-500"><tr><th className="pb-3">Modelo</th><th className="pb-3 text-right">WAPE</th><th className="pb-3 text-right">MAE ({metricaPrevisao})</th><th className="pb-3 text-right">Meses avaliados</th></tr></thead><tbody className="divide-y divide-slate-800">{comparacaoModelosPrevisao.map((modelo) => <tr key={modelo.nome}><td className="py-3 font-semibold text-slate-200">{modelo.nome}</td><td className="py-3 text-right text-violet-300">{modelo.wape == null ? "—" : `${modelo.wape.toFixed(1)}%`}</td><td className="py-3 text-right text-sky-300">{modelo.mae == null ? "—" : formatarMetrica(modelo.mae, metricaPrevisao)}</td><td className="py-3 text-right text-slate-400">{modelo.pontos}</td></tr>)}</tbody></table></div>
+                    <div className="mb-4"><h3 className="text-base font-bold text-white">Qual modelo teve menor erro?</h3><p className="mt-1 text-sm text-slate-400">Os modelos são avaliados nos mesmos meses e na taxa por dia útil. WAPE mede o erro relativo; MAE mostra o erro médio por dia útil.</p></div>
+                    <div className="overflow-x-auto"><table className="w-full min-w-[520px] text-left text-sm"><thead className="text-xs uppercase text-slate-500"><tr><th className="pb-3">Modelo</th><th className="pb-3 text-right">WAPE</th><th className="pb-3 text-right">MAE por dia útil ({metricaPrevisao})</th><th className="pb-3 text-right">Meses avaliados</th></tr></thead><tbody className="divide-y divide-slate-800">{comparacaoModelosPrevisao.map((modelo) => <tr key={modelo.nome}><td className="py-3 font-semibold text-slate-200">{modelo.nome}</td><td className="py-3 text-right text-violet-300">{modelo.wape == null ? "—" : `${modelo.wape.toFixed(1)}%`}</td><td className="py-3 text-right text-sky-300">{modelo.mae == null ? "—" : formatarMetrica(modelo.mae, metricaPrevisao)}</td><td className="py-3 text-right text-slate-400">{modelo.pontos}</td></tr>)}</tbody></table></div>
                     <p className="mt-4 rounded-lg bg-slate-950/60 p-3 text-xs text-slate-400">A comparação usa a mesma métrica e o mesmo histórico definido acima. Se não houver meses suficientes, o erro aparece como “—”.</p>
                   </div> : <>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
